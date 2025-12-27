@@ -1,0 +1,51 @@
+{
+    "autostart_tray": false,
+    "connection_quality": 1,
+    "exclude": {
+        "__type": "set",
+        "data": [
+            ""
+        ]
+    },
+    "language": "English",
+    "mine_all": true,
+    "priority": [
+        "Battlefield 6",
+        "Delta Force",
+        "Tom Clancy's Rainbow Six Siege X",
+        "Dune: Awakening",
+        "Path of Exile 2",
+        "Warframe",
+        "Assassin's Creed Shadows",
+        "Hunt: Showdown 1896",
+        "Tom Clancy's Rainbow Six Siege",
+        "Warhammer 40,000: Space Marine II",
+        "The Elder Scrolls Online",
+        "EVE Online",
+        "FINAL FANTASY XIV ONLINE",
+        "Apex Legends",
+        "Call of Duty: Warzone",
+        "Overwatch 2",
+        "World of Warcraft",
+        "Diablo IV",
+        "Hearthstone",
+        "Path of Exile",
+        "Elite: Dangerous",
+        "Call of Duty: Black Ops 6",
+        "SMITE 2",
+        "SMITE",
+        "Arcane",
+        "Tom Clancy's The Division 2",
+        "Gray Zone Warfare",
+        "Star Citizen"
+    ],
+    "priority_mode": {
+        "__type": "PriorityMode",
+        "data": 1
+    },
+    "proxy": {
+        "__type": "URL",
+        "data": ""
+    },
+    "tray_notifications": true
+}
