@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twitch Drops Control</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="bg-shapes"></div>
+  <div class="page">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Twitch Drops</p>
+        <h1>Campaign Control Desk</h1>
+        <p class="subhead">Sort games into priority, blocked, or normal and keep the miner settings in sync.</p>
+      </div>
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-label">Campaigns</span>
+          <span class="stat-value" id="statCampaigns">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Games</span>
+          <span class="stat-value" id="statGames">0</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Last Sync</span>
+          <span class="stat-value" id="statSync">--:--</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="panel-row">
+        <div>
+          <label for="priorityMode">Priority mode</label>
+          <select id="priorityMode"></select>
+        </div>
+        <div class="actions">
+          <button class="button" id="refreshBtn">Refresh from Twitch</button>
+          <span class="status" id="saveStatus">Idle</span>
+        </div>
+      </div>
+      <p class="hint">Changes update <code>settings.json</code> on save. Restart the miner container to apply changes.</p>
+    </section>
+
+    <section class="boards">
+      <div class="board" id="priorityBoard">
+        <div class="board-head">
+          <h2>Priority</h2>
+          <span class="count" id="priorityCount">0</span>
+        </div>
+        <ul class="list" id="priorityList"></ul>
+      </div>
+      <div class="board" id="normalBoard">
+        <div class="board-head">
+          <h2>Normal</h2>
+          <span class="count" id="normalCount">0</span>
+        </div>
+        <ul class="list" id="normalList"></ul>
+      </div>
+      <div class="board" id="blockedBoard">
+        <div class="board-head">
+          <h2>Blocked</h2>
+          <span class="count" id="blockedCount">0</span>
+        </div>
+        <ul class="list" id="blockedList"></ul>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
