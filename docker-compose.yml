@@ -17,3 +17,18 @@ services:
     # Add --log if you want the file log.txt alongside the code
     command: ["python", "main.py", "--cli", "--all", "-vv"] #, "--log"]
     restart: unless-stopped
+  twitch-drops-web:
+    build: .
+    image: twitch-drops-miner:v2
+    container_name: twitch-drops-web
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONIOENCODING: "utf-8"
+      LANG: "C.UTF-8"
+      TZ: "America/New_York"
+    volumes:
+      - ./:/app
+    command: ["python", "web/server.py"]
+    ports:
+      - "8048:8080"
+    restart: unless-stopped
