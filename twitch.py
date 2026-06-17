@@ -16,8 +16,6 @@ import aiohttp
 from yarl import URL
 
 from translate import _
-# NOTE: DO NOT import GUI at module import time; it pulls in Tk.
-# from gui import GUIManager   <-- removed (lazy-imported inside __init__)
 from channel import Channel
 from drop_tracker import update_current_drop
 from websocket import WebsocketPool
@@ -62,7 +60,6 @@ from constants import (
 
 if TYPE_CHECKING:
     from utils import Game
-    from gui import LoginForm
     from channel import Stream
     from settings import Settings
     from inventory import TimedDrop
@@ -73,8 +70,12 @@ gql_logger = logging.getLogger("TwitchDrops.gql")
 
 
 # =========================
-# Headless / Null GUI shim
+# Headless GUI
 # =========================
+# The desktop GUI (Tkinter/GTK/pystray) has been removed from this fork, which
+# runs headless (CLI) with an optional separate Web GUI. ``NullGUI`` is a
+# logging-only stand-in that implements the exact surface the miner core
+# (twitch/channel/inventory/websocket) calls, so no desktop toolkit is required.
 class _NullSink:
     """Callable & attribute sink (returns itself; call is a no-op)."""
     def __call__(self, *a: Any, **k: Any) -> None:
@@ -85,48 +86,79 @@ class _NullSink:
 class _NullTray:
     def change_icon(self, *a: Any, **k: Any) -> None:
         pass
+    def notify(self, message: str, title: str | None = None) -> None:
+        if title:
+            logger.info("NOTIFY: %s — %s", title, message)
+        else:
+            logger.info("NOTIFY: %s", message)
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
 
 class _NullStatus:
-    def update(self, *a: Any, **k: Any) -> None:
-        pass
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        if args:
+            logger.info("STATUS: %s", args[0])
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
 
 class _NullLoginForm:
     async def ask_enter_code(self, verification_uri: URL, user_code: str) -> None:
         # Print instructions for device login in CLI/headless
         logger.info("Authorize device: %s (code: %s)", str(verification_uri), user_code)
 
-    async def ask_login(self):
+    async def ask_login(self) -> NoReturn:
         # GUI-only flow; in headless we should not hit this (we use device login)
         raise LoginException("Username/password login is not supported in headless mode.")
 
-    def update(self, *_a: Any, **_k: Any) -> None:
-        pass
+    def update(self, text: Any = "", *_a: Any) -> None:
+        if text:
+            logger.info("LOGIN: %s", text)
 
     def clear(self, **_kw: Any) -> None:
         pass
 
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
+
 class _NullInv:
     def clear(self) -> None: pass
-    async def add_campaign(self, _campaign) -> None: return
+    async def add_campaign(self, _campaign: Any) -> None: return
+    def update_drop(self, drop: Any) -> None:
+        try:
+            game = getattr(drop.campaign, "game", None)
+            game_name = getattr(game, "name", "?") if game is not None else "?"
+            logger.info(
+                "Progress: %s - %s: %s/%s min",
+                game_name, drop.name, drop.current_minutes, drop.required_minutes,
+            )
+        except Exception:
+            pass
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
 
 class _NullChannels:
     def clear(self) -> None: pass
     def clear_watching(self) -> None: pass
-    def set_watching(self, _channel) -> None: pass
-    def get_selection(self):
+    def set_watching(self, _channel: Any) -> None: pass
+    def get_selection(self) -> None:
         return None
     # added for headless compatibility with channel.Channel.display/remove
-    def display(self, _channel, *, add: bool = False) -> None: pass
-    def remove(self, _channel) -> None: pass
+    def display(self, _channel: Any, *, add: bool = False) -> None: pass
+    def remove(self, _channel: Any) -> None: pass
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
 
 class _NullProgress:
     def stop_timer(self) -> None: pass
     def minute_almost_done(self) -> bool: return False
+    def __getattr__(self, _name: str) -> _NullSink:
+        return _NullSink()
 
 class NullGUI:
     """
-    Headless-safe stub that mirrors the surface area used by twitch.py/main.py.
-    All methods/attributes are inert; unknown attrs route to a no-op sink.
+    Headless-safe stand-in that mirrors the surface area used by the miner core.
+    All methods/attributes are inert (logging-only); unknown attrs route to a
+    no-op sink so any uncovered call degrades to a no-op instead of raising.
     """
     close_requested: bool = False
     root: Any = None
@@ -138,6 +170,7 @@ class NullGUI:
         self.inv = _NullInv()
         self.channels = _NullChannels()
         self.progress = _NullProgress()
+        self.websockets = _NullSink()
 
     # lifecycle used in twitch.py
     def start(self) -> None: pass
@@ -146,16 +179,32 @@ class NullGUI:
     def close_window(self) -> None: pass
     def prevent_close(self) -> None: pass
 
+    # drop display used by inventory.py
+    def display_drop(self, drop: Any, *, countdown: bool = False, subone: bool = False) -> None:
+        try:
+            game = getattr(drop.campaign, "game", None)
+            game_name = getattr(game, "name", "?") if game is not None else "?"
+            logger.info(
+                "Active drop: %s - %s (%s/%s min)%s",
+                game_name,
+                drop.name,
+                getattr(drop, "current_minutes", "?"),
+                getattr(drop, "required_minutes", "?"),
+                " (-1m pre-display)" if subone else "",
+            )
+        except Exception:
+            pass
+
     # UX helpers referenced around shutdown/error flows
     def grab_attention(self, *a: Any, **k: Any) -> None: pass
     def clear_drop(self, *a: Any, **k: Any) -> None: pass
 
-    # async wait used in main.py (GUI path) and in request() timeout handling
+    # async wait used in shutdown and in request() timeout handling
     async def wait_until_closed(self) -> None:
         return
 
     # pass-through coro wrapper used in request()
-    async def coro_unless_closed(self, awaitable):
+    async def coro_unless_closed(self, awaitable: Any) -> Any:
         if self.close_requested:
             return None
         return await awaitable
@@ -213,7 +262,7 @@ class _AuthState:
         self._logged_in.clear()
 
     async def _oauth_login(self) -> str:
-        login_form: "LoginForm" = self._twitch.gui.login  # type: ignore[assignment]
+        login_form: Any = self._twitch.gui.login
         client_info: "ClientInfo" = self._twitch._client_type
         headers = {
             "Accept": "application/json",
@@ -274,7 +323,7 @@ class _AuthState:
         # GUI username/password flow — unused in headless; kept for completeness
         logger.info("Login flow started")
         gui_print = self._twitch.gui.print
-        login_form: "LoginForm" = self._twitch.gui.login  # type: ignore[assignment]
+        login_form: Any = self._twitch.gui.login
         client_info: "ClientInfo" = self._twitch._client_type
 
         token_kind: str = ''
@@ -415,7 +464,7 @@ class _AuthState:
             cookie = jar.filter_cookies(client_info.CLIENT_URL)
             self.device_id = cookie["unique_id"].value
         if not self._hasattrs("access_token", "user_id"):
-            login_form: "LoginForm" = self._twitch.gui.login  # type: ignore[assignment]
+            login_form: Any = self._twitch.gui.login
             logger.info("Checking login")
             login_form.update(_("gui", "login", "logging_in"), None)
             for client_mismatch_attempt in range(2):
@@ -462,9 +511,11 @@ class _AuthState:
 
 
 class Twitch:
-    def __init__(self, settings: "Settings", *, headless: bool = False):
+    def __init__(self, settings: "Settings", *, headless: bool = True):
         self.settings: "Settings" = settings
-        self.headless: bool = bool(headless)
+        # This fork is headless-only; the desktop GUI has been removed. The
+        # parameter is kept for call-site compatibility but no longer gates a GUI.
+        self.headless: bool = True
 
         # State management
         self._state: State = State.IDLE
@@ -480,12 +531,8 @@ class Twitch:
         self._session: aiohttp.ClientSession | None = None
         self._auth_state: _AuthState = _AuthState(self)
 
-        # GUI (lazy import to avoid Tk in headless)
-        if not self.headless:
-            from gui import GUIManager  # local import to prevent Tk init in headless
-            self.gui = GUIManager(self)
-        else:
-            self.gui = NullGUI()
+        # Headless: always use the logging-only stand-in (no desktop toolkit).
+        self.gui = NullGUI()
 
         # Storing and watching channels
         self.channels: OrderedDict[int, Channel] = OrderedDict()
