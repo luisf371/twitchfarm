@@ -40,9 +40,24 @@ const state = {
 };
 
 const PRIORITY_MODES = [
-  { value: "PRIORITY_ONLY", label: "Priority only" },
-  { value: "ENDING_SOONEST", label: "Ending soonest" },
-  { value: "LOW_AVBL_FIRST", label: "Low availability first" },
+  {
+    value: "PRIORITY_ONLY",
+    label: "Priority only",
+    description:
+      "Mine only the games on your Priority list, in the order shown. Every other game is ignored.",
+  },
+  {
+    value: "ENDING_SOONEST",
+    label: "Ending soonest",
+    description:
+      "Mine Priority games first, then any other eligible game whose campaign ends the soonest.",
+  },
+  {
+    value: "LOW_AVBL_FIRST",
+    label: "Low availability first",
+    description:
+      "Mine Priority games first, then other eligible games whose drops are rarest (lowest availability) first.",
+  },
 ];
 
 const COLUMNS = {
@@ -100,9 +115,10 @@ const elements = {
   authLink: document.getElementById("authLink"),
   gameSearch: document.getElementById("gameSearch"),
   clearStaleBtn: document.getElementById("clearStaleBtn"),
-  consolePanel: document.getElementById("consolePanel"),
+  priorityModeTooltip: document.getElementById("priorityModeTooltip"),
   consoleMeta: document.getElementById("consoleMeta"),
   consoleOutput: document.getElementById("consoleOutput"),
+  consoleLive: document.getElementById("consoleLive"),
   refreshLogsBtn: document.getElementById("refreshLogsBtn"),
   reloadMinerBtn: document.getElementById("reloadMinerBtn"),
   restartMinerBtn: document.getElementById("restartMinerBtn"),
@@ -401,15 +417,40 @@ function pollRefreshJob(token) {
   }, 1000);
 }
 
+function buildPriorityModeHelp() {
+  const tooltip = elements.priorityModeTooltip;
+  if (!tooltip) return;
+  tooltip.innerHTML = "";
+  const heading = document.createElement("strong");
+  heading.textContent = "Priority modes";
+  tooltip.appendChild(heading);
+  for (const mode of PRIORITY_MODES) {
+    const row = document.createElement("span");
+    row.className = "info-tip-row";
+    const name = document.createElement("b");
+    name.textContent = mode.label;
+    row.append(name, document.createTextNode(` — ${mode.description}`));
+    tooltip.appendChild(row);
+  }
+}
+
+function updatePriorityModeTitle() {
+  const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
+  elements.priorityMode.title = mode ? mode.description : "";
+}
+
 function buildSettingsControls() {
   elements.priorityMode.innerHTML = "";
   for (const mode of PRIORITY_MODES) {
     const option = document.createElement("option");
     option.value = mode.value;
     option.textContent = mode.label;
+    option.title = mode.description;
     elements.priorityMode.appendChild(option);
   }
   elements.priorityMode.value = state.settings.priority_mode;
+  updatePriorityModeTitle();
+  buildPriorityModeHelp();
   elements.mineAll.checked = Boolean(state.settings.mine_all);
   elements.enableBadgesEmotes.checked = Boolean(state.settings.enable_badges_emotes);
 }
@@ -576,27 +617,82 @@ function itemCountText(mined, total) {
   return `${mined}/${total} ${label} mined`;
 }
 
+function itemCountClass(mined, total) {
+  return total > 0 && mined >= total ? "complete" : "partial";
+}
+
+function setCampaignToggleState(button, name, expanded) {
+  button.title = expanded ? "Hide campaigns" : "Show campaigns";
+  button.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} campaigns for ${name}`);
+  button.setAttribute("aria-expanded", String(expanded));
+}
+
 function createCampaignToggle(name, expanded) {
   const button = document.createElement("button");
   button.className = "campaign-toggle";
   button.type = "button";
-  button.textContent = expanded ? "v" : ">";
-  button.title = expanded ? "Hide campaigns" : "Show campaigns";
-  button.setAttribute(
-    "aria-label",
-    `${expanded ? "Hide" : "Show"} campaigns for ${name}`
-  );
-  button.setAttribute("aria-expanded", String(expanded));
+  button.textContent = "›";
+  setCampaignToggleState(button, name, expanded);
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (state.expandedGames.has(name)) {
-      state.expandedGames.delete(name);
-    } else {
-      state.expandedGames.add(name);
-    }
-    renderBoards();
+    toggleGameExpansion(name, button);
   });
   return button;
+}
+
+function buildCampaignDetailsWrap(summary, open) {
+  const wrap = document.createElement("div");
+  wrap.className = open ? "campaign-details-wrap open" : "campaign-details-wrap";
+  const inner = document.createElement("div");
+  inner.className = "campaign-details-inner";
+  inner.appendChild(createCampaignDetails(summary));
+  wrap.appendChild(inner);
+  return wrap;
+}
+
+// Toggle a single card without re-rendering the whole board, so the
+// expand/collapse animates smoothly instead of flashing a full redraw.
+function toggleGameExpansion(name, button) {
+  const li = button.closest(".list-item");
+  if (!li) return;
+  const willExpand = !state.expandedGames.has(name);
+  if (willExpand) {
+    state.expandedGames.add(name);
+  } else {
+    state.expandedGames.delete(name);
+  }
+  setCampaignToggleState(button, name, willExpand);
+  li.classList.toggle("expanded", willExpand);
+  if (willExpand) {
+    expandCampaignDetails(li, name);
+  } else {
+    collapseCampaignDetails(li);
+  }
+}
+
+function expandCampaignDetails(li, name) {
+  let wrap = li.querySelector(".campaign-details-wrap");
+  if (!wrap) {
+    wrap = buildCampaignDetailsWrap(gameCampaignSummary(name), false);
+    li.appendChild(wrap);
+  }
+  // Force a reflow so the browser registers the collapsed start state,
+  // then flip to open so grid-template-rows transitions to its full size.
+  void wrap.offsetHeight;
+  wrap.classList.add("open");
+}
+
+function collapseCampaignDetails(li) {
+  const wrap = li.querySelector(".campaign-details-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("open");
+  const remove = () => {
+    if (!wrap.classList.contains("open")) {
+      wrap.remove();
+    }
+  };
+  wrap.addEventListener("transitionend", remove, { once: true });
+  setTimeout(remove, 360);
 }
 
 function createRewardPill(drop, reward, claimedDropIds) {
@@ -632,7 +728,8 @@ function createCampaignDetails(summary) {
     status.textContent = displayStatus.text;
 
     const count = document.createElement("span");
-    count.className = "campaign-item-count";
+    count.className =
+      `campaign-item-count ${itemCountClass(campaignSummary.mined, campaignSummary.total)}`;
     count.textContent = itemCountText(campaignSummary.mined, campaignSummary.total);
 
     head.append(title, status, count);
@@ -689,7 +786,8 @@ function renderList(listEl, items, controls, column, options = {}) {
     row.appendChild(title);
     if (hasCampaigns) {
       const itemSummary = document.createElement("span");
-      itemSummary.className = "item-summary";
+      itemSummary.className =
+        `item-summary ${itemCountClass(summary.mined, summary.total)}`;
       itemSummary.textContent = itemCountText(summary.mined, summary.total);
       row.appendChild(itemSummary);
     }
@@ -725,7 +823,7 @@ function renderList(listEl, items, controls, column, options = {}) {
       li.appendChild(createCampaignToggle(name, expanded));
     }
     if (hasCampaigns && expanded) {
-      li.appendChild(createCampaignDetails(summary));
+      li.appendChild(buildCampaignDetailsWrap(summary, true));
     }
     listEl.appendChild(li);
   });
@@ -1290,6 +1388,14 @@ function activateTab(tabName, { focus = false } = {}) {
     panel.classList.toggle("active", selected);
     panel.hidden = !selected;
   }
+
+  // The console tab streams logs only while it is open: start polling on
+  // arrival, stop when navigating away to avoid background fetches.
+  if (tabName === "console") {
+    startLogUpdates();
+  } else {
+    stopLogUpdates();
+  }
 }
 
 function restoreActiveTab() {
@@ -1408,6 +1514,50 @@ function formatTrackerDate(value) {
   }).format(date);
 }
 
+function formatClaimTimestamp(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return `Claimed ${formatTrackerDate(value)} (${formatRelativeTime(date)})`;
+}
+
+function channelUrl(channel) {
+  if (!channel) return "";
+  if (channel.url) return String(channel.url);
+  const login = channel.login || channel.name;
+  if (!login) return "";
+  return `https://www.twitch.tv/${encodeURIComponent(String(login).toLowerCase())}`;
+}
+
+function createChannelLink(channel, label) {
+  const url = channelUrl(channel);
+  if (!url || !label || label === "Unknown") return null;
+  const link = document.createElement("a");
+  link.className = "channel-link";
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.textContent = label;
+  return link;
+}
+
+function setCurrentDropContext(current) {
+  const el = elements.currentDropContext;
+  el.textContent = "";
+  const channel = current.channel;
+  const channelName = channel?.name || channel?.login || "No channel";
+  const textParts = [
+    currentItemPositionText(current),
+    current.game?.name || "Unknown application",
+    current.campaign?.name || "Unknown campaign",
+  ].filter(Boolean);
+  for (const part of textParts) {
+    el.appendChild(document.createTextNode(`${part} · `));
+  }
+  const link = createChannelLink(channel, channelName);
+  el.appendChild(link || document.createTextNode(channelName));
+}
+
 function rewardText(entry) {
   const rewards = entry?.rewards || [];
   if (rewards.length > 0) {
@@ -1457,16 +1607,8 @@ function renderTracker() {
     const currentMinutes = current.progress?.current_minutes || 0;
     const requiredMinutes = current.progress?.required_minutes || 0;
     const percent = Math.round((current.progress?.percent || 0) * 100);
-    const channelName = current.channel?.name || current.channel?.login || "No channel";
-    const itemPosition = currentItemPositionText(current);
-    const context = [
-      itemPosition,
-      current.game?.name || "Unknown application",
-      current.campaign?.name || "Unknown campaign",
-      channelName,
-    ].filter(Boolean);
     elements.currentDropName.textContent = rewardText(current) || current.drop?.name || "Active drop";
-    elements.currentDropContext.textContent = context.join(" · ");
+    setCurrentDropContext(current);
     elements.currentProgressText.textContent = `${currentMinutes} / ${requiredMinutes} min`;
     elements.currentProgressPercent.textContent = `${percent}%`;
     elements.currentProgressBar.style.width = `${Math.max(0, Math.min(percent, 100))}%`;
@@ -1493,11 +1635,16 @@ function renderTracker() {
   for (const claim of claims.slice(0, 20)) {
     const row = document.createElement("div");
     row.className = "claim-row";
+    const claimedTitle = formatClaimTimestamp(claim.claimed_at);
+    if (claimedTitle) {
+      row.title = claimedTitle;
+    }
+    const channelName = claim.channel?.name || claim.channel?.login || "Unknown";
     const cells = [
       ["Application", claim.game?.name || "Unknown", null],
       ["Reward", "", createRewardContent(claim)],
       ["Campaign", claim.campaign?.name || "Unknown", null],
-      ["Channel", claim.channel?.name || claim.channel?.login || "Unknown", null],
+      ["Channel", channelName, createChannelLink(claim.channel, channelName)],
     ];
 
     for (const [label, value, content] of cells) {
@@ -1575,12 +1722,19 @@ async function loadLogs() {
   }
 }
 
+function setConsoleLive(active) {
+  if (!elements.consoleLive) return;
+  elements.consoleLive.classList.toggle("active", active);
+  elements.consoleLive.textContent = active ? "Live" : "Paused";
+}
+
 function startLogUpdates() {
   loadLogs();
   if (state.logsTimer) {
     clearInterval(state.logsTimer);
   }
   state.logsTimer = setInterval(loadLogs, 5000);
+  setConsoleLive(true);
 }
 
 function stopLogUpdates() {
@@ -1588,6 +1742,7 @@ function stopLogUpdates() {
     clearInterval(state.logsTimer);
     state.logsTimer = null;
   }
+  setConsoleLive(false);
 }
 
 function renderAuth(data) {
@@ -1673,6 +1828,7 @@ function attachHandlers() {
 
   elements.priorityMode.addEventListener("change", (event) => {
     state.settings.priority_mode = event.target.value;
+    updatePriorityModeTitle();
     scheduleSave();
   });
 
@@ -1707,14 +1863,6 @@ function attachHandlers() {
       setStatus(`Drop tracker refresh failed: ${error.message}`);
     } finally {
       elements.refreshTrackerBtn.disabled = false;
-    }
-  });
-
-  elements.consolePanel.addEventListener("toggle", () => {
-    if (elements.consolePanel.open) {
-      startLogUpdates();
-    } else {
-      stopLogUpdates();
     }
   });
 
