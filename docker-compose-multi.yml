@@ -1,0 +1,37 @@
+services:
+  twitch-drops-miner:
+    image: twitch-drops-miner:v3
+    container_name: twitch-drops-miner_${INSTANCE:?INSTANCE is required}
+    environment:
+      TWITCH_MINER_STATE_DIR: /state
+      TWITCH_MINER_CACHE_DIR: /cache
+      HEADLESS: "1"
+      PYTHONUNBUFFERED: "1"
+      PYTHONIOENCODING: "utf-8"
+      LANG: "C.UTF-8"
+      TZ: "${TZ:-America/New_York}"
+    volumes:
+      - ./:/app:ro
+      - ./state/${INSTANCE:?INSTANCE is required}:/state
+      - ./shared-cache:/cache
+    command: ["python", "main.py", "--cli", "--all", "-vv", "--log"]
+    restart: unless-stopped
+
+  twitch-drops-web:
+    image: twitch-drops-miner:v3
+    container_name: twitch-drops-web_${INSTANCE:?INSTANCE is required}
+    environment:
+      TWITCH_MINER_STATE_DIR: /state
+      TWITCH_MINER_CACHE_DIR: /cache
+      PYTHONUNBUFFERED: "1"
+      PYTHONIOENCODING: "utf-8"
+      LANG: "C.UTF-8"
+      TZ: "${TZ:-America/New_York}"
+    volumes:
+      - ./:/app:ro
+      - ./state/${INSTANCE:?INSTANCE is required}:/state
+      - ./shared-cache:/cache
+    ports:
+      - "${WEB_PORT:?WEB_PORT is required}:8080"
+    command: ["python", "web/server.py"]
+    restart: unless-stopped

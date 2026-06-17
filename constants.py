@@ -92,6 +92,18 @@ else:
     if SELF_PATH.stem == "pyinstaller" or SELF_PATH.name == "gui.py":
         SELF_PATH = Path(__file__).with_name("main.py").resolve()
 WORKING_DIR = SELF_PATH.parent
+def _env_path(name: str, default: Path) -> Path:
+    raw_path = os.environ.get(name)
+    path = Path(raw_path).expanduser() if raw_path else default
+    if not path.is_absolute():
+        path = WORKING_DIR / path
+    return path
+
+
+STATE_DIR = _env_path("TWITCH_MINER_STATE_DIR", WORKING_DIR)
+CACHE_PATH = _env_path("TWITCH_MINER_CACHE_DIR", Path(WORKING_DIR, "cache"))
+STATE_DIR.mkdir(parents=True, exist_ok=True)
+CACHE_PATH.mkdir(parents=True, exist_ok=True)
 # Development paths
 VENV_PATH = Path(WORKING_DIR, "env")
 SITE_PACKAGES_PATH = Path(VENV_PATH, SYS_SITE_PACKAGES)
@@ -100,13 +112,21 @@ SCRIPTS_PATH = Path(VENV_PATH, SYS_SCRIPTS)
 # NOTE: These don't have to be available to the end-user, so the path points to the internal dir
 LANG_PATH = _resource_path("lang")
 # Other Paths
-LOG_PATH = Path(WORKING_DIR, "log.txt")
-DUMP_PATH = Path(WORKING_DIR, "dump.dat")
-LOCK_PATH = Path(WORKING_DIR, "lock.file")
-CACHE_PATH = Path(WORKING_DIR, "cache")
-CACHE_DB = Path(CACHE_PATH, "mapping.json")
-COOKIES_PATH = Path(WORKING_DIR, "cookies.jar")
-SETTINGS_PATH = Path(WORKING_DIR, "settings.json")
+LOG_PATH = Path(STATE_DIR, "log.txt")
+DUMP_PATH = Path(STATE_DIR, "dump.dat")
+LOCK_PATH = Path(STATE_DIR, "lock.file")
+CACHE_DB = Path(CACHE_PATH, "cache.json")
+if "TWITCH_MINER_CACHE_DIR" not in os.environ:
+    legacy_cache_db = Path(CACHE_PATH, "mapping.json")
+    if legacy_cache_db.exists() and not CACHE_DB.exists():
+        CACHE_DB = legacy_cache_db
+COOKIES_PATH = Path(STATE_DIR, "cookies.jar")
+SETTINGS_PATH = Path(STATE_DIR, "settings.json")
+MINER_OVERRIDES_PATH = Path(STATE_DIR, "miner_overrides.json")
+DROP_TRACKER_PATH = Path(STATE_DIR, "drop_tracker.json")
+MINER_CONTROL_PATH = Path(STATE_DIR, "miner_control.json")
+MINER_APPLY_REQUIRED_PATH = Path(STATE_DIR, "miner_apply_required.json")
+MINER_CONTROL_POLL_INTERVAL = 2.0
 # Typing
 JsonType = Dict[str, Any]
 URLType = NewType("URLType", str)
@@ -263,6 +283,20 @@ class PriorityMode(Enum):
     LOW_AVBL_FIRST = 2
 
 
+class GQLQuery(JsonType):
+    def __init__(self, query: str, g64data: str):
+        super().__init__(
+            query=query,
+            variables={
+                "input": {
+                    "data": g64data,
+                    "repository": "twilight",
+                    "encoding": "GZIP_B64",
+                }
+            }
+        )
+
+
 class GQLOperation(JsonType):
     def __init__(self, name: str, sha256: str, *, variables: JsonType | None = None):
         super().__init__(
@@ -362,7 +396,7 @@ GQL_OPERATIONS: dict[str, GQLOperation] = {
     # returns drops available for a particular channel
     "AvailableDrops": GQLOperation(
         "DropsHighlightService_AvailableDrops",
-        "9a62a09bce5b53e26e64a671e530bc599cb6aab1e5ba3cbd5d85966d3940716f",
+        "782dad0f032942260171d2d80a654f88bdd0c5a9dddc392e9bc92218a0f42d20",
         variables={
             "channelID": ...,  # channel ID as a str
         },
@@ -383,7 +417,7 @@ GQL_OPERATIONS: dict[str, GQLOperation] = {
     # returns live channels for a particular game
     "GameDirectory": GQLOperation(
         "DirectoryPage_Game",
-        "98a996c3c3ebb1ba4fd65d6671c6028d7ee8d615cb540b0731b3db2a911d3649",
+        "cb5dc816e139dcb8a118f14b4b677d59abc224a4b016c4bc2bb00a47fe0ddec4",
         variables={
             "limit": 30,  # limit of channels returned
             "slug": ...,  # game slug

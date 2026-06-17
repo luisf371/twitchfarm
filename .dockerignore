@@ -1,0 +1,34 @@
+.git
+.gitignore
+.serena
+.venv
+env
+__pycache__
+**/__pycache__
+*.py[cod]
+*.pyo
+*.pyd
+
+log.txt
+dump.dat
+cookies.jar
+cookies.jar.old
+lock.file
+cache
+state
+state/
+shared-cache
+shared-cache/
+settings.json
+settings.bk.json
+miner_overrides.json
+web_cache.json
+drop_tracker.json
+miner_control.json
+miner_apply_required.json
+
+# Some Docker/BuildKit setups choke on non-UTF-8-normalized filenames
+# when sending the build context. The app has built-in English defaults,
+# so only keep the ASCII English translation file in image builds.
+lang/*
+!lang/English.json

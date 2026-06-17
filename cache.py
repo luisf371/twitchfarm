@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
+import contextlib
 import io
 import json
+import os
+import tempfile
 from typing import Dict, TypedDict, NewType, TYPE_CHECKING
 
 from utils import json_load, json_save
@@ -31,6 +34,28 @@ class ExpiringHash(TypedDict):
 
 Hashes = Dict[URLType, ExpiringHash]
 default_database: Hashes = {}
+
+
+def save_image_atomic(image: Image, path: str | os.PathLike[str]) -> None:
+    target = CACHE_PATH / os.fspath(path)
+    temp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "wb",
+            dir=target.parent,
+            delete=False,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+        ) as temp_file:
+            temp_name = temp_file.name
+            image.save(temp_file, format="PNG")
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.replace(temp_name, target)
+    finally:
+        if temp_name:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp_name)
 
 
 class ImageCache:
@@ -117,7 +142,7 @@ class ImageCache:
                     image = Image_module.new("RGB", (10, 10), (255, 255, 255))
                 img_hash = self._hash(image)
                 self._images[img_hash] = image
-                image.save(CACHE_PATH / img_hash)
+                save_image_atomic(image, img_hash)
                 self._hashes[url] = {
                     "hash": img_hash,
                     "expires": self._new_expires()

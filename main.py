@@ -27,8 +27,16 @@ if __name__ == "__main__":
     from settings import Settings
     from version import __version__
     from exceptions import CaptchaRequired
-    from utils import lock_file, resource_path, set_root_icon
-    from constants import CALL, SELF_PATH, FILE_FORMATTER, LOG_PATH, LOCK_PATH
+    from utils import lock_file, resource_path, set_root_icon, json_save
+    from constants import (
+        CALL,
+        SELF_PATH,
+        FILE_FORMATTER,
+        LOG_PATH,
+        LOCK_PATH,
+        MINER_CONTROL_PATH,
+        MINER_APPLY_REQUIRED_PATH,
+    )
 
     if TYPE_CHECKING:
         from _typeshed import SupportsWrite  # type: ignore
@@ -65,7 +73,8 @@ if __name__ == "__main__":
         dump: bool          # <-- needed by twitch.py
         cli: bool
         no_run_check: bool
-        mine_all: bool | None  # NEW
+        mine_all: bool | None
+        enable_badges_emotes: bool | None
 
         @property
         def logging_level(self) -> int:
@@ -158,9 +167,12 @@ if __name__ == "__main__":
                         help="Verbose websocket logs.")
     parser.add_argument("--debug-gql", dest="_debug_gql", action="store_true",
                         help="Verbose GQL logs.")
-    # NEW: mine-all flag; default=None so it won’t override saved value unless provided
+    # Fork-only overrides use miner_overrides.json through Settings.
     parser.add_argument("--all", dest="mine_all", action="store_true", default=None,
                         help="Mine ALL eligible campaigns (ignore account connection requirement).")
+    parser.add_argument("--enable-badges-emotes", dest="enable_badges_emotes",
+                        action="store_true", default=None,
+                        help="Enable mining badge/emote reward campaigns.")
 
     args = parser.parse_args(namespace=ParsedArgs())
     args.cli = args.cli or actually_cli  # merge auto CLI detection
@@ -200,9 +212,9 @@ if __name__ == "__main__":
     # --- apply CLI override for --all (if present) and log it ---
     try:
         if getattr(args, "mine_all", False):
-            settings.mine_all = True  # persists to settings.json
+            settings.mine_all = True
     except Exception:
-        # If settings.py wasn't updated with 'mine_all', this would raise; but in your setup it is present.
+        # If settings.py wasn't updated with 'mine_all', this would raise.
         pass
     
     #bootstrap = logging.getLogger("bootstrap")
@@ -329,8 +341,27 @@ if __name__ == "__main__":
             return await coro
 
     # ---------------- main ----------------
+    def reset_miner_runtime_files() -> None:
+        try:
+            json_save(
+                MINER_CONTROL_PATH,
+                {"action": "none", "requested_at": None},
+                sort=True,
+            )
+        except Exception:
+            logging.getLogger("bootstrap").warning(
+                "Failed to reset miner control file.", exc_info=True
+            )
+        try:
+            MINER_APPLY_REQUIRED_PATH.unlink(missing_ok=True)
+        except Exception:
+            logging.getLogger("bootstrap").warning(
+                "Failed to clear miner apply-required file.", exc_info=True
+            )
+
     async def main() -> None:
         bootstrap = logging.getLogger("bootstrap")
+        reset_miner_runtime_files()
 
         try:
             _.set_language(settings.language)
@@ -355,6 +386,8 @@ if __name__ == "__main__":
         # NEW: show effective --all setting
         bootstrap.info("Mining ALL (ignoring 'Connected Only'): %s",
                         "ON" if getattr(settings, "mine_all", False) else "OFF",)
+        bootstrap.info("Badge/emote reward campaigns: %s",
+                       "ON" if getattr(settings, "enable_badges_emotes", False) else "OFF",)
 
         exit_status = 0
 
@@ -412,6 +445,7 @@ if __name__ == "__main__":
         try:
             bootstrap.info("Entering client.run()")
             await client.run()
+            exit_status = getattr(client, "exit_status", exit_status)
             bootstrap.info("client.run() returned normally.")
         except asyncio.CancelledError:
             bootstrap.info("client.run() cancelled; shutting down quietly.")
@@ -447,7 +481,7 @@ if __name__ == "__main__":
             await client.gui.wait_until_closed()  # type: ignore[attr-defined]
 
         client.save(force=True)
-        # ensure settings (like mine_all) are saved if altered
+        # ensure settings and fork overrides are saved if altered
         try:
             settings.save()
         except Exception:
