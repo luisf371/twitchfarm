@@ -19,11 +19,12 @@ Every several seconds, the application pretends to watch a particular stream by 
 
 ### Usage:
 
-- Download and unzip [the latest release](https://github.com/DevilXD/TwitchDropsMiner/releases) - it's recommended to keep it in the folder it comes in.
-- Run it and login/connect the miner to your Twitch account by using the in-app login form.
-- After a successful login, the app should fetch a list of all available campaigns and games you can mine drops for - you can then select and add games of choice to the Priority List available on the Settings tab, and then press on the `Reload` button to start processing. It will fetch a list of all applicable streams it can watch, and start mining right away. You can also manually switch to a different channel as needed.
-- If you wish to keep the miner occupied with mining anything it can, beyond what you've selected via the Priority List, you can use the Priority Mode setting to specify the mining order for the rest of the games.
-- Make sure to link your Twitch account to game accounts on the [campaigns page](https://www.twitch.tv/drops/campaigns), to enable more games to be mined.
+This fork runs **headless** (no desktop GUI) and is driven from the console and an optional Web GUI.
+
+- Run the miner from source with `python main.py --cli -vv` (requires Python 3.10+). On first run, with no saved session, it prints a Twitch device-activation URL and code to the console - open the URL, enter the code, and the login session is saved to `cookies.jar` for subsequent runs.
+- Once logged in, it fetches all available campaigns/games and starts mining automatically. Manage the Priority List, Exclude List, Priority Mode, "mine all" and badge/emote options through the bundled Web GUI (`python web/server.py`, served on port `8080`) or by editing `settings.json` / `miner_overrides.json`.
+- Use `--all` to mine campaigns even when the managed account isn't linked to them, and `--enable-badges-emotes` to include badge/emote reward campaigns.
+- For more games, link your Twitch account to game accounts on the [campaigns page](https://www.twitch.tv/drops/campaigns).
 
 ### Docker multi-instance usage:
 
@@ -34,12 +35,6 @@ The default `docker-compose.yml` remains the single-instance deployment path. Fo
 - New instances do not copy root-level `settings.json` or `cookies.jar`; complete login separately for each instance.
 - The WebGUI port range is configured near the top of `management.sh` with `PORT_RANGE_START` and `PORT_RANGE_SIZE`.
 - Multi-instance compose uses `docker-compose-multi.yml` and exports `TWITCH_MINER_STATE_DIR=/state` plus `TWITCH_MINER_CACHE_DIR=/cache` inside each container.
-
-### Pictures:
-
-![Main](https://user-images.githubusercontent.com/4180725/164298155-c0880ad7-6423-4419-8d73-f3c053730a1b.png)
-![Inventory](https://user-images.githubusercontent.com/4180725/164298315-81cae0d2-24a4-4822-a056-154fd763c284.png)
-![Settings](https://user-images.githubusercontent.com/4180725/164298391-b13ad40d-3881-436c-8d4c-34e2bbe33a78.png)
 
 ### Notes:
 
@@ -60,24 +55,12 @@ The default `docker-compose.yml` remains the single-instance deployment path. Fo
 > [!NOTE]  
 > The source code requires Python 3.10 or higher to run.
 
-### Notes about the Windows build:
+### Notes about this fork (headless):
 
-- To achieve a portable-executable format, the application is packaged with PyInstaller into an `EXE`. Some antivirus engines (including Windows Defender) might report the packaged executable as a trojan, because PyInstaller has been used by others to package malicious Python code in the past. These reports can be safely ignored. If you absolutely do not trust the executable, you'll have to install Python yourself and run everything from source.
-- The executable uses the `%TEMP%` directory for temporary runtime storage of files, that don't need to be exposed to the user (like compiled code and translation files). For persistent storage, the directory the executable resides in is used instead.
-- The autostart feature is implemented as a registry entry to the current user's (`HKCU`) autostart key. It is only altered when toggling the respective option. If you relocate the app to a different directory, the autostart feature will stop working, until you toggle the option off and back on again
-
-### Notes about the Linux build:
-
-- The Linux app is built and distributed using two distinct portable-executable formats: [AppImage](https://appimage.org/) and [PyInstaller](https://pyinstaller.org/).
-- There are no major differences between the two formats, but if you're looking for a recommendation, use the AppImage.
-- The Linux app should work out of the box on any modern distribution, as long as it has `glibc>=2.35`, plus a working display server.
-- Every feature of the app is expected to work on Linux just as well as it does on Windows. If you find something that's broken, please [open a new issue](https://github.com/DevilXD/TwitchDropsMiner/issues/new).
-- The size of the Linux app is significantly larger than the Windows app due to the inclusion of the `gtk3` library (and its dependencies), which is required for proper system tray/notifications support.
-- As an alternative to the native Linux app, you can run the Windows app via [Wine](https://www.winehq.org/) instead. It works really well!
-
-### Advanced Usage:
-
-If you'd be interested in running the latest master from source or building your own executable, see the wiki page explaining how to do so: https://github.com/DevilXD/TwitchDropsMiner/wiki/Setting-up-the-environment,-building-and-running
+- This fork has **no desktop GUI**. The Tkinter/GTK/`pystray`/`Pillow` interface (and its system-tray, notifications and autostart features) has been removed so the miner can run headless in a container or on a server.
+- Configuration that used to live in the GUI (priority list, exclude list, priority mode, "mine all", badge/emote campaigns) is managed through the bundled Web GUI / JSON API (`web/server.py`) or by editing `settings.json` / `miner_overrides.json` directly.
+- The only runtime dependencies are `aiohttp` and `truststore` (see `requirements.txt`); no display server or GTK libraries are needed.
+- Run the miner from source with `python main.py --cli -vv` (add `--log` to write `log.txt`, `--all` to mine campaigns the account isn't linked to), or use the provided `Dockerfile` / `docker-compose.yml`.
 
 ### Support
 
