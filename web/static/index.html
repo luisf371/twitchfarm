@@ -20,6 +20,7 @@
       <nav class="tab-nav" role="tablist" aria-label="WebGUI sections">
         <button class="tab-button active" id="tab-dashboard" type="button" role="tab" aria-selected="true" aria-controls="panel-dashboard" tabindex="0" data-tab="dashboard">Dashboard</button>
         <button class="tab-button" id="tab-campaigns" type="button" role="tab" aria-selected="false" aria-controls="panel-campaigns" tabindex="-1" data-tab="campaigns">Campaigns</button>
+        <button class="tab-button" id="tab-console" type="button" role="tab" aria-selected="false" aria-controls="panel-console" tabindex="-1" data-tab="console">Console</button>
         <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
       <div class="topbar-status">
@@ -104,19 +105,6 @@
               </div>
               <button class="button" type="button" data-refresh-drops>Refresh Twitch</button>
             </section>
-
-            <details class="console-panel" id="consolePanel">
-              <summary class="console-head">
-                <div>
-                  <h2>Console</h2>
-                  <span class="refresh-meta" id="consoleMeta">No log lines loaded</span>
-                </div>
-              </summary>
-              <div class="console-actions">
-                <button class="button ghost" id="refreshLogsBtn" type="button">Refresh Logs</button>
-              </div>
-              <pre class="console-output" id="consoleOutput"></pre>
-            </details>
           </aside>
         </section>
       </section>
@@ -128,7 +116,13 @@
             <input id="gameSearch" type="search" placeholder="Filter campaigns, games, and saved lists">
           </label>
           <div class="setting-control">
-            <label for="priorityMode">Priority mode</label>
+            <div class="setting-label-row">
+              <label for="priorityMode">Priority mode</label>
+              <span class="info-tip" id="priorityModeInfo" tabindex="0" aria-label="What do the priority modes do?" aria-describedby="priorityModeTooltip">
+                <span class="info-tip-icon" aria-hidden="true">i</span>
+                <span class="info-tip-content" id="priorityModeTooltip" role="tooltip"></span>
+              </span>
+            </div>
             <select id="priorityMode"></select>
           </div>
           <div class="toolbar-actions">
@@ -160,6 +154,22 @@
             </div>
             <ul class="list" id="blockedList"></ul>
           </div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="panel-console" role="tabpanel" aria-labelledby="tab-console" data-panel="console" hidden>
+        <section class="console-panel">
+          <div class="section-head compact">
+            <div>
+              <h2>Console</h2>
+              <span class="refresh-meta" id="consoleMeta">No log lines loaded</span>
+            </div>
+            <div class="actions">
+              <span class="console-live" id="consoleLive">Live</span>
+              <button class="button ghost" id="refreshLogsBtn" type="button">Refresh Logs</button>
+            </div>
+          </div>
+          <pre class="console-output" id="consoleOutput"></pre>
         </section>
       </section>
 
