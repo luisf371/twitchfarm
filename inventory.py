@@ -5,7 +5,7 @@ import math
 import logging
 from enum import Enum
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 from functools import cached_property
 from datetime import datetime, timedelta, timezone
 
@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 
     from twitch import Twitch
     from constants import JsonType
-    from gui import GUIManager, InventoryOverview
 
 
 logger = logging.getLogger("TwitchDrops")
@@ -229,8 +228,8 @@ class TimedDrop(BaseDrop):
         self, campaign: DropsCampaign, data: JsonType, claimed_benefits: dict[str, datetime]
     ):
         super().__init__(campaign, data, claimed_benefits)
-        self._manager: GUIManager = self._twitch.gui
-        self._gui_inv: InventoryOverview = self._manager.inv
+        self._manager: Any = self._twitch.gui
+        self._gui_inv: Any = self._manager.inv
         self.current_minutes: int = "self" in data and data["self"]["currentMinutesWatched"] or 0
         self.required_minutes: int = data["requiredMinutesWatched"]
         if self.is_claimed:
