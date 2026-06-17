@@ -15,8 +15,9 @@ class ExitRequest(MinerException):
 
     Intended for internal use only.
     """
-    def __init__(self):
+    def __init__(self, exit_code: int = 0):
         super().__init__("Application was requested to exit")
+        self.exit_code = exit_code
 
 
 class ReloadRequest(MinerException):

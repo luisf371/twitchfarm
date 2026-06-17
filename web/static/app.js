@@ -1,12 +1,42 @@
 const state = {
   games: [],
   campaigns: [],
+  refreshedAt: null,
+  normalOrder: [],
+  tracker: {
+    current: null,
+    claims: [],
+  },
   settings: {
     priority: [],
     exclude: [],
     priority_mode: "PRIORITY_ONLY",
+    mine_all: false,
+    enable_badges_emotes: false,
   },
   saveTimer: null,
+  saveInFlight: false,
+  saveQueued: false,
+  settingsRevision: 0,
+  normalOrderSaveTimer: null,
+  trackerStream: null,
+  refreshJobTimer: null,
+  logsTimer: null,
+  minerStatus: {
+    reload_required: false,
+    restart_required: false,
+    reload_keys: [],
+    restart_keys: [],
+    updated_at: null,
+  },
+  minerStatusTimer: null,
+  minerActionInFlight: false,
+  filterQuery: "",
+  activeTab: "dashboard",
+  draggedName: null,
+  dragPlacement: null,
+  pointerDrag: null,
+  expandedGames: new Set(),
 };
 
 const PRIORITY_MODES = [
@@ -15,7 +45,31 @@ const PRIORITY_MODES = [
   { value: "LOW_AVBL_FIRST", label: "Low availability first" },
 ];
 
+const COLUMNS = {
+  priority: "priority",
+  normal: "normal",
+  blocked: "blocked",
+};
+
+const ACTIVE_TAB_STORAGE_KEY = "twitchDropsControl.activeTab";
+const DRAG_ACTIVATION_PX = 6;
+const DRAG_LIST_HIT_PADDING = 36;
+const DRAG_LIST_VERTICAL_PADDING = 120;
+const DRAG_EDGE_SCROLL_ZONE = 82;
+const DRAG_MAX_SCROLL_SPEED = 22;
+const DRAG_INTERACTIVE_SELECTOR =
+  "a, button, input, select, textarea, summary, [role='button'], [contenteditable='true']";
+const SETTING_LABELS = {
+  priority: "priority list",
+  exclude: "blocked list",
+  priority_mode: "priority mode",
+  mine_all: "mine all",
+  enable_badges_emotes: "badge and emote rewards",
+};
+
 const elements = {
+  tabButtons: Array.from(document.querySelectorAll("[role='tab'][data-tab]")),
+  tabPanels: Array.from(document.querySelectorAll("[role='tabpanel'][data-panel]")),
   priorityList: document.getElementById("priorityList"),
   normalList: document.getElementById("normalList"),
   blockedList: document.getElementById("blockedList"),
@@ -23,22 +77,224 @@ const elements = {
   normalCount: document.getElementById("normalCount"),
   blockedCount: document.getElementById("blockedCount"),
   statCampaigns: document.getElementById("statCampaigns"),
+  statAllowedCampaigns: document.getElementById("statAllowedCampaigns"),
+  statItemsAcquired: document.getElementById("statItemsAcquired"),
   statGames: document.getElementById("statGames"),
-  statSync: document.getElementById("statSync"),
   saveStatus: document.getElementById("saveStatus"),
   priorityMode: document.getElementById("priorityMode"),
-  refreshBtn: document.getElementById("refreshBtn"),
+  mineAll: document.getElementById("mineAll"),
+  enableBadgesEmotes: document.getElementById("enableBadgesEmotes"),
+  refreshButtons: Array.from(document.querySelectorAll("[data-refresh-drops]")),
+  refreshMeta: document.getElementById("refreshMeta"),
+  campaignRefreshMeta: document.getElementById("campaignRefreshMeta"),
+  refreshTrackerBtn: document.getElementById("refreshTrackerBtn"),
+  trackerUpdated: document.getElementById("trackerUpdated"),
+  currentDropName: document.getElementById("currentDropName"),
+  currentDropContext: document.getElementById("currentDropContext"),
+  currentProgressText: document.getElementById("currentProgressText"),
+  currentProgressPercent: document.getElementById("currentProgressPercent"),
+  currentProgressBar: document.getElementById("currentProgressBar"),
+  claimCount: document.getElementById("claimCount"),
+  claimList: document.getElementById("claimList"),
+  authStatus: document.getElementById("authStatus"),
+  authLink: document.getElementById("authLink"),
+  gameSearch: document.getElementById("gameSearch"),
+  clearStaleBtn: document.getElementById("clearStaleBtn"),
+  consolePanel: document.getElementById("consolePanel"),
+  consoleMeta: document.getElementById("consoleMeta"),
+  consoleOutput: document.getElementById("consoleOutput"),
+  refreshLogsBtn: document.getElementById("refreshLogsBtn"),
+  reloadMinerBtn: document.getElementById("reloadMinerBtn"),
+  restartMinerBtn: document.getElementById("restartMinerBtn"),
+  minerControlMeta: document.getElementById("minerControlMeta"),
+  applyNotice: document.getElementById("applyNotice"),
+  applyNoticeTitle: document.getElementById("applyNoticeTitle"),
+  applyNoticeText: document.getElementById("applyNoticeText"),
 };
 
 function setStatus(message) {
   elements.saveStatus.textContent = message;
 }
 
-function setSyncTime() {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  elements.statSync.textContent = `${hh}:${mm}`;
+function setRefreshButtonsDisabled(disabled) {
+  for (const button of elements.refreshButtons) {
+    button.disabled = disabled;
+  }
+}
+
+function setMinerControlsDisabled(disabled) {
+  elements.reloadMinerBtn.disabled = disabled;
+  elements.restartMinerBtn.disabled = disabled;
+}
+
+function formatSettingKeys(keys) {
+  const labels = unique(keys || []).map((key) => SETTING_LABELS[key] || key);
+  if (labels.length === 0) return "saved settings";
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
+}
+
+function pendingApplyStatusMessage(status = state.minerStatus) {
+  const reloadRequired = Boolean(status?.reload_required);
+  const restartRequired = Boolean(status?.restart_required);
+  if (restartRequired) {
+    return "Saved changes require a full miner restart.";
+  }
+  if (reloadRequired) {
+    return "Saved changes require a miner reload.";
+  }
+  return null;
+}
+
+function renderMinerStatus() {
+  const status = state.minerStatus || {};
+  const reloadRequired = Boolean(status.reload_required);
+  const restartRequired = Boolean(status.restart_required);
+  const applyRequired = reloadRequired || restartRequired;
+  elements.applyNotice.hidden = !applyRequired;
+
+  if (applyRequired) {
+    const reloadKeys = formatSettingKeys(status.reload_keys || []);
+    const restartKeys = formatSettingKeys(status.restart_keys || []);
+    elements.applyNoticeTitle.textContent = restartRequired
+      ? "Full restart required"
+      : "Reload required";
+    elements.applyNoticeText.textContent = restartRequired
+      ? `Saved changes for ${restartKeys} need a full miner restart.`
+      : `Saved changes for ${reloadKeys} are waiting for the miner.`;
+  }
+
+  if (state.minerActionInFlight) return;
+
+  if (applyRequired) {
+    elements.minerControlMeta.textContent = restartRequired
+      ? "A full restart is pending for saved settings."
+      : "A reload is pending for saved settings.";
+  } else {
+    elements.minerControlMeta.textContent = "Miner controls are ready.";
+  }
+}
+
+async function loadMinerStatus() {
+  state.minerStatus = await fetchJson("/api/miner/status");
+  renderMinerStatus();
+  return state.minerStatus;
+}
+
+function stopMinerStatusPolling() {
+  if (state.minerStatusTimer) {
+    clearInterval(state.minerStatusTimer);
+    state.minerStatusTimer = null;
+  }
+}
+
+function startMinerStatusPolling(label) {
+  stopMinerStatusPolling();
+  let attempts = 0;
+  state.minerStatusTimer = setInterval(async () => {
+    attempts += 1;
+    try {
+      const status = await loadMinerStatus();
+      if (!status.reload_required && !status.restart_required) {
+        stopMinerStatusPolling();
+        elements.minerControlMeta.textContent = `${label} applied.`;
+      } else if (attempts >= 45) {
+        stopMinerStatusPolling();
+        elements.minerControlMeta.textContent = `${label} is still pending.`;
+      }
+    } catch (error) {
+      if (attempts >= 45) {
+        stopMinerStatusPolling();
+        elements.minerControlMeta.textContent = `Status check failed: ${error.message}`;
+      }
+    }
+  }, 2000);
+}
+
+async function queueMinerAction(action) {
+  const label = action === "reload" ? "Reload" : "Full restart";
+  state.minerActionInFlight = true;
+  setMinerControlsDisabled(true);
+  elements.minerControlMeta.textContent = `${label} queued...`;
+  setStatus(`${label} queued...`);
+  try {
+    await fetchJson(`/api/miner/${action}`, { method: "POST" });
+    elements.minerControlMeta.textContent = `${label} requested. Waiting for miner...`;
+    startMinerStatusPolling(label);
+  } catch (error) {
+    elements.minerControlMeta.textContent = `${label} failed: ${error.message}`;
+    setStatus(`${label} failed: ${error.message}`);
+  } finally {
+    state.minerActionInFlight = false;
+    setMinerControlsDisabled(false);
+    renderMinerStatus();
+  }
+}
+
+function getSavedTab() {
+  try {
+    return window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveTab(tabName) {
+  try {
+    window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tabName);
+  } catch {
+    // Local storage can be disabled; tab navigation should still work.
+  }
+}
+
+function unique(items) {
+  return Array.from(new Set(items.filter(Boolean)));
+}
+
+function formatRelativeTime(date) {
+  const diffMs = Math.max(Date.now() - date.getTime(), 0);
+  const minutes = Math.floor(diffMs / 60000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+
+  if (days > 0) return `${days} day${days === 1 ? "" : "s"} ago`;
+  if (hours > 0) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  if (minutes > 0) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  return "just now";
+}
+
+function updateRefreshMeta() {
+  if (!state.refreshedAt) {
+    elements.refreshMeta.textContent = "Last refreshed: never";
+    elements.campaignRefreshMeta.textContent = "Last refreshed: never";
+    return;
+  }
+
+  const refreshed = new Date(state.refreshedAt);
+  if (Number.isNaN(refreshed.getTime())) {
+    elements.refreshMeta.textContent = "Last refreshed: unknown";
+    elements.campaignRefreshMeta.textContent = "Last refreshed: unknown";
+    return;
+  }
+
+  const absolute = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(refreshed);
+  const relative = formatRelativeTime(refreshed);
+  elements.refreshMeta.textContent = `Last refreshed: ${absolute} (${relative})`;
+  elements.campaignRefreshMeta.textContent = `Last refreshed: ${absolute} (${relative})`;
+}
+
+function updateDashboardStats() {
+  const lists = normalizeLists();
+  const claims = state.tracker?.claims || [];
+
+  elements.statCampaigns.textContent = state.campaigns.length;
+  elements.statAllowedCampaigns.textContent = lists.priority.length + lists.normal.length;
+  elements.statItemsAcquired.textContent = claims.length;
+  elements.statGames.textContent = state.games.length;
 }
 
 async function fetchJson(url, options = {}) {
@@ -52,20 +308,100 @@ async function fetchJson(url, options = {}) {
 
 async function loadSettings() {
   const settings = await fetchJson("/api/settings");
-  state.settings = settings;
+  state.settings = {
+    ...state.settings,
+    ...settings,
+    priority: unique(settings.priority || []),
+    exclude: unique(settings.exclude || []),
+  };
   return settings;
 }
 
-async function loadDrops() {
-  const data = await fetchJson("/api/drops");
+function applyDropsData(data) {
   state.games = data.games || [];
   state.campaigns = data.campaigns || [];
-  elements.statCampaigns.textContent = state.campaigns.length;
-  elements.statGames.textContent = state.games.length;
-  setSyncTime();
+  state.refreshedAt = data.refreshed_at || null;
+  const known = new Set(state.games.map((game) => game.name));
+  state.normalOrder = unique(data.normal_order || []).filter((name) => known.has(name));
+  if (updateNormalOrder()) {
+    scheduleNormalOrderSave();
+  }
+  updateRefreshMeta();
+  updateDashboardStats();
+  renderTracker();
 }
 
-function buildPriorityModeSelect() {
+async function loadDrops() {
+  applyDropsData(await fetchJson("/api/drops"));
+}
+
+async function refreshDrops() {
+  setRefreshButtonsDisabled(true);
+  setStatus("Refreshing Twitch...");
+  try {
+    const job = await fetchJson("/api/drops/refresh", { method: "POST" });
+    updateRefreshJob(job);
+    pollRefreshJob(job.token);
+  } catch (error) {
+    setStatus(`Refresh failed: ${error.message}`);
+    setRefreshButtonsDisabled(false);
+  }
+}
+
+function refreshProgressText(job) {
+  if (job.total > 0) {
+    return `${job.message}: ${job.progress}/${job.total}`;
+  }
+  return job.message || "Refreshing Twitch...";
+}
+
+function updateRefreshJob(job) {
+  if (!job) return;
+
+  if (job.status === "complete") {
+    if (job.cache) {
+      applyDropsData(job.cache);
+      renderBoards();
+    }
+    setStatus("Refresh complete");
+    setRefreshButtonsDisabled(false);
+    return;
+  }
+
+  if (job.status === "failed") {
+    setStatus(`Refresh failed: ${job.error || "unknown error"}`);
+    setRefreshButtonsDisabled(false);
+    return;
+  }
+
+  setRefreshButtonsDisabled(true);
+  setStatus(refreshProgressText(job));
+}
+
+function pollRefreshJob(token) {
+  if (!token) return;
+  if (state.refreshJobTimer) {
+    clearInterval(state.refreshJobTimer);
+  }
+
+  state.refreshJobTimer = setInterval(async () => {
+    try {
+      const job = await fetchJson(`/api/drops/refresh/${token}`);
+      updateRefreshJob(job);
+      if (job.status !== "running") {
+        clearInterval(state.refreshJobTimer);
+        state.refreshJobTimer = null;
+      }
+    } catch (error) {
+      clearInterval(state.refreshJobTimer);
+      state.refreshJobTimer = null;
+      setRefreshButtonsDisabled(false);
+      setStatus(`Refresh status failed: ${error.message}`);
+    }
+  }, 1000);
+}
+
+function buildSettingsControls() {
   elements.priorityMode.innerHTML = "";
   for (const mode of PRIORITY_MODES) {
     const option = document.createElement("option");
@@ -74,35 +410,274 @@ function buildPriorityModeSelect() {
     elements.priorityMode.appendChild(option);
   }
   elements.priorityMode.value = state.settings.priority_mode;
+  elements.mineAll.checked = Boolean(state.settings.mine_all);
+  elements.enableBadgesEmotes.checked = Boolean(state.settings.enable_badges_emotes);
+}
+
+function updateNormalOrder() {
+  const before = state.normalOrder.join("\n");
+  const currentNames = state.games.map((game) => game.name);
+  const known = new Set(currentNames);
+  const remaining = currentNames
+    .filter((name) => !state.normalOrder.includes(name))
+    .sort((a, b) => a.localeCompare(b));
+  state.normalOrder = state.normalOrder.filter((name) => known.has(name)).concat(remaining);
+  return state.normalOrder.join("\n") !== before;
 }
 
 function normalizeLists() {
-  const priority = state.settings.priority.slice();
-  const exclude = new Set(state.settings.exclude);
-  const prioritySet = new Set(priority);
-  const normal = state.games
-    .map((g) => g.name)
-    .filter((name) => !prioritySet.has(name) && !exclude.has(name))
-    .sort((a, b) => a.localeCompare(b));
+  const priority = unique(state.settings.priority || []);
+  const exclude = unique(state.settings.exclude || []);
+  const excluded = new Set(exclude);
+  const prioritized = new Set(priority);
+  const normalNames = state.games
+    .map((game) => game.name)
+    .filter((name) => !prioritized.has(name) && !excluded.has(name));
+  const normal = state.normalOrder.filter((name) => normalNames.includes(name));
+  const known = new Set(state.games.map((game) => game.name));
+  const stale = new Set(
+    state.refreshedAt
+      ? priority.concat(exclude).filter((name) => !known.has(name))
+      : []
+  );
 
-  const blocked = Array.from(exclude).sort((a, b) => a.localeCompare(b));
-  return { priority, normal, blocked };
+  return {
+    priority,
+    normal,
+    blocked: exclude,
+    stale,
+  };
+}
+
+function getColumnForGame(name) {
+  if (state.settings.priority.includes(name)) return COLUMNS.priority;
+  if (state.settings.exclude.includes(name)) return COLUMNS.blocked;
+  return COLUMNS.normal;
 }
 
 function createChip(label, className, handler) {
   const button = document.createElement("button");
   button.className = `chip ${className}`.trim();
+  button.type = "button";
   button.textContent = label;
   button.addEventListener("click", handler);
   return button;
 }
 
-function renderList(listEl, items, controls, withReorder = false) {
+function createStaleRemoveButton(name) {
+  const button = document.createElement("button");
+  button.className = "stale-remove";
+  button.type = "button";
+  button.textContent = "x";
+  button.title = `Remove ${name}`;
+  button.setAttribute("aria-label", `Remove stale game ${name}`);
+  button.addEventListener("click", () => removeGame(name));
+  return button;
+}
+
+function getClaimedDropIds() {
+  return new Set(
+    (state.tracker?.claims || [])
+      .map((claim) => claim?.drop?.id)
+      .filter(Boolean)
+  );
+}
+
+function campaignsForGame(name) {
+  return state.campaigns.filter((campaign) => campaign.game?.name === name);
+}
+
+function rewardsForDrop(drop) {
+  const rewards = (drop.rewards || []).filter((reward) => reward?.name || reward?.id);
+  if (rewards.length > 0) return rewards;
+  return [{ id: drop.id, name: drop.name || "Reward item" }];
+}
+
+function currentItemPositionText(current) {
+  const dropId = current?.drop?.id;
+  if (!dropId) return null;
+
+  const campaign = state.campaigns.find((entry) =>
+    entry.id === current?.campaign?.id ||
+    (entry.drops || []).some((drop) => drop.id === dropId)
+  );
+  const drops = campaign?.drops || [];
+  if (drops.length === 0) return null;
+
+  const total = drops.reduce((sum, drop) => sum + rewardsForDrop(drop).length, 0);
+  let offset = 0;
+  for (const drop of drops) {
+    const rewardCount = rewardsForDrop(drop).length;
+    const start = offset + 1;
+    const end = offset + rewardCount;
+    if (drop.id === dropId) {
+      return rewardCount > 1 ? `Items ${start}-${end}/${total}` : `Item ${start}/${total}`;
+    }
+    offset = end;
+  }
+
+  return null;
+}
+
+function isDropMined(drop, claimedDropIds) {
+  return Boolean(drop.is_claimed || drop.isClaimed || claimedDropIds.has(drop.id));
+}
+
+function currentDropProgress(drop) {
+  const current = state.tracker?.current;
+  if (!current?.drop?.id || current.drop.id !== drop.id) return null;
+  const percent = Number(current.progress?.percent || 0);
+  return Math.round(Math.max(0, Math.min(percent, 1)) * 100);
+}
+
+function campaignItemSummary(campaign, claimedDropIds) {
+  return (campaign.drops || []).reduce(
+    (summary, drop) => {
+      const rewardCount = rewardsForDrop(drop).length;
+      summary.total += rewardCount;
+      if (isDropMined(drop, claimedDropIds)) {
+        summary.mined += rewardCount;
+      }
+      return summary;
+    },
+    { mined: 0, total: 0 }
+  );
+}
+
+function campaignDisplayStatus(campaign, summary) {
+  if (summary.total > 0 && summary.mined >= summary.total) {
+    return { text: "Mined", className: "mined" };
+  }
+  if ((campaign.drops || []).some((drop) => currentDropProgress(drop) !== null)) {
+    return { text: "Mining", className: "mining" };
+  }
+  if (campaign.status === "UPCOMING") {
+    return { text: "Upcoming", className: "upcoming" };
+  }
+  return { text: "Pending", className: "pending" };
+}
+
+function gameCampaignSummary(name) {
+  const claimedDropIds = getClaimedDropIds();
+  const campaigns = campaignsForGame(name);
+  return campaigns.reduce(
+    (summary, campaign) => {
+      const campaignSummary = campaignItemSummary(campaign, claimedDropIds);
+      summary.mined += campaignSummary.mined;
+      summary.total += campaignSummary.total;
+      return summary;
+    },
+    { campaigns, mined: 0, total: 0, claimedDropIds }
+  );
+}
+
+function itemCountText(mined, total) {
+  const label = total === 1 ? "item" : "items";
+  return `${mined}/${total} ${label} mined`;
+}
+
+function createCampaignToggle(name, expanded) {
+  const button = document.createElement("button");
+  button.className = "campaign-toggle";
+  button.type = "button";
+  button.textContent = expanded ? "v" : ">";
+  button.title = expanded ? "Hide campaigns" : "Show campaigns";
+  button.setAttribute(
+    "aria-label",
+    `${expanded ? "Hide" : "Show"} campaigns for ${name}`
+  );
+  button.setAttribute("aria-expanded", String(expanded));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (state.expandedGames.has(name)) {
+      state.expandedGames.delete(name);
+    } else {
+      state.expandedGames.add(name);
+    }
+    renderBoards();
+  });
+  return button;
+}
+
+function createRewardPill(drop, reward, claimedDropIds) {
+  const mined = isDropMined(drop, claimedDropIds);
+  const progress = currentDropProgress(drop);
+  const stateClass = mined ? "mined" : progress !== null ? "mining" : "pending";
+  const pill = document.createElement("span");
+  pill.className = `reward-pill ${stateClass}`;
+  pill.textContent = reward.name || drop.name || "Reward item";
+  pill.title = mined ? "Mined" : progress !== null ? `Mining: ${progress}%` : "Pending";
+  return pill;
+}
+
+function createCampaignDetails(summary) {
+  const panel = document.createElement("div");
+  panel.className = "campaign-details";
+
+  for (const campaign of summary.campaigns) {
+    const campaignSummary = campaignItemSummary(campaign, summary.claimedDropIds);
+    const entry = document.createElement("section");
+    entry.className = "campaign-entry";
+
+    const head = document.createElement("div");
+    head.className = "campaign-entry-head";
+
+    const title = document.createElement("span");
+    title.className = "campaign-name";
+    title.textContent = campaign.name || "Unnamed campaign";
+
+    const status = document.createElement("span");
+    const displayStatus = campaignDisplayStatus(campaign, campaignSummary);
+    status.className = `campaign-status ${displayStatus.className}`;
+    status.textContent = displayStatus.text;
+
+    const count = document.createElement("span");
+    count.className = "campaign-item-count";
+    count.textContent = itemCountText(campaignSummary.mined, campaignSummary.total);
+
+    head.append(title, status, count);
+    entry.appendChild(head);
+
+    const rewards = document.createElement("div");
+    rewards.className = "campaign-rewards";
+    for (const drop of campaign.drops || []) {
+      for (const reward of rewardsForDrop(drop)) {
+        rewards.appendChild(createRewardPill(drop, reward, summary.claimedDropIds));
+      }
+    }
+    entry.appendChild(rewards);
+    panel.appendChild(entry);
+  }
+
+  return panel;
+}
+
+function renderList(listEl, items, controls, column, options = {}) {
   listEl.innerHTML = "";
+  listEl.dataset.column = column;
+
   items.forEach((name, index) => {
+    const isStale = options.stale && options.stale.has(name);
+    const summary = gameCampaignSummary(name);
+    const hasCampaigns = summary.campaigns.length > 0;
+    const expanded = state.expandedGames.has(name);
     const li = document.createElement("li");
-    li.className = "list-item";
+    li.className = [
+      "list-item",
+      isStale ? "stale" : "",
+      hasCampaigns ? "has-campaigns" : "",
+      expanded ? "expanded" : "",
+    ].filter(Boolean).join(" ");
+    li.draggable = false;
+    li.dataset.name = name;
+    li.dataset.column = column;
     li.style.animationDelay = `${Math.min(index * 20, 300)}ms`;
+    li.addEventListener("dragstart", handleDragStart);
+    li.addEventListener("dragend", handleDragEnd);
+    li.addEventListener("pointerdown", handleDragPointerDown);
+    li.addEventListener("pointermove", handleDragPointerMove);
+    li.addEventListener("pointerup", handleDragPointerUp);
+    li.addEventListener("pointercancel", handleDragPointerCancel);
 
     const row = document.createElement("div");
     row.className = "item-row";
@@ -112,12 +687,25 @@ function renderList(listEl, items, controls, withReorder = false) {
     title.textContent = name;
 
     row.appendChild(title);
+    if (hasCampaigns) {
+      const itemSummary = document.createElement("span");
+      itemSummary.className = "item-summary";
+      itemSummary.textContent = itemCountText(summary.mined, summary.total);
+      row.appendChild(itemSummary);
+    }
+    if (isStale) {
+      const badge = document.createElement("span");
+      badge.className = "stale-badge";
+      badge.textContent = "Stale";
+      row.appendChild(badge);
+      li.appendChild(createStaleRemoveButton(name));
+    }
     li.appendChild(row);
 
     const actions = document.createElement("div");
     actions.className = "item-actions";
 
-    if (withReorder) {
+    if (options.withReorder) {
       actions.appendChild(
         createChip("Up", "secondary", () => movePriority(name, -1))
       );
@@ -133,67 +721,168 @@ function renderList(listEl, items, controls, withReorder = false) {
     }
 
     li.appendChild(actions);
+    if (hasCampaigns) {
+      li.appendChild(createCampaignToggle(name, expanded));
+    }
+    if (hasCampaigns && expanded) {
+      li.appendChild(createCampaignDetails(summary));
+    }
     listEl.appendChild(li);
   });
 }
 
 function renderBoards() {
   const lists = normalizeLists();
+  const visible = {
+    priority: lists.priority.filter(matchesGameSearch),
+    normal: lists.normal.filter(matchesGameSearch),
+    blocked: lists.blocked.filter(matchesGameSearch),
+  };
 
   renderList(
     elements.priorityList,
-    lists.priority,
+    visible.priority,
     [
       { label: "Normal", style: "secondary", action: moveToNormal },
       { label: "Block", style: "warn", action: moveToBlocked },
     ],
-    true
+    COLUMNS.priority,
+    { withReorder: true, stale: lists.stale }
   );
 
   renderList(
     elements.normalList,
-    lists.normal,
+    visible.normal,
     [
       { label: "Priority", style: "primary", action: moveToPriority },
       { label: "Block", style: "warn", action: moveToBlocked },
-    ]
+    ],
+    COLUMNS.normal,
+    { stale: lists.stale }
   );
 
   renderList(
     elements.blockedList,
-    lists.blocked,
+    visible.blocked,
     [
       { label: "Priority", style: "primary", action: moveToPriority },
       { label: "Normal", style: "secondary", action: moveToNormal },
-    ]
+    ],
+    COLUMNS.blocked,
+    { stale: lists.stale }
   );
 
-  elements.priorityCount.textContent = lists.priority.length;
-  elements.normalCount.textContent = lists.normal.length;
-  elements.blockedCount.textContent = lists.blocked.length;
+  const filtered = state.filterQuery.trim().length > 0;
+  elements.priorityCount.textContent = filtered
+    ? `${visible.priority.length}/${lists.priority.length}`
+    : lists.priority.length;
+  elements.normalCount.textContent = filtered
+    ? `${visible.normal.length}/${lists.normal.length}`
+    : lists.normal.length;
+  elements.blockedCount.textContent = filtered
+    ? `${visible.blocked.length}/${lists.blocked.length}`
+    : lists.blocked.length;
+  updateStaleControls(lists.stale);
+  elements.clearStaleBtn.disabled = lists.stale.size === 0;
+  updateDashboardStats();
+}
+
+function updateStaleControls(stale) {
+  const count = stale.size;
+  elements.clearStaleBtn.disabled = count === 0;
+  elements.clearStaleBtn.textContent =
+    count > 0 ? `Clear Stale (${count})` : "Clear Stale";
+}
+
+function insertBefore(list, name, beforeName) {
+  const next = list.filter((item) => item !== name);
+  const index = beforeName ? next.indexOf(beforeName) : -1;
+  if (index >= 0) {
+    next.splice(index, 0, name);
+  } else {
+    next.push(name);
+  }
+  return next;
+}
+
+function removeFromSavedLists(name) {
+  state.settings.priority = state.settings.priority.filter((item) => item !== name);
+  state.settings.exclude = state.settings.exclude.filter((item) => item !== name);
+}
+
+function moveGame(name, targetColumn, beforeName = null) {
+  const sourceColumn = getColumnForGame(name);
+  removeFromSavedLists(name);
+
+  if (targetColumn === COLUMNS.priority) {
+    state.settings.priority = insertBefore(state.settings.priority, name, beforeName);
+  } else if (targetColumn === COLUMNS.blocked) {
+    state.settings.exclude = insertBefore(state.settings.exclude, name, beforeName);
+  } else {
+    state.normalOrder = insertBefore(state.normalOrder, name, beforeName);
+    scheduleNormalOrderSave();
+  }
+
+  if (targetColumn === COLUMNS.normal && sourceColumn === COLUMNS.normal) {
+    renderBoards();
+    return;
+  }
+
+  scheduleSave();
+  renderBoards();
 }
 
 function moveToPriority(name) {
-  if (!state.settings.priority.includes(name)) {
-    state.settings.priority.push(name);
-  }
-  state.settings.exclude = state.settings.exclude.filter((item) => item !== name);
-  scheduleSave();
-  renderBoards();
+  moveGame(name, COLUMNS.priority);
 }
 
 function moveToBlocked(name) {
-  if (!state.settings.exclude.includes(name)) {
-    state.settings.exclude.push(name);
-  }
-  state.settings.priority = state.settings.priority.filter((item) => item !== name);
+  moveGame(name, COLUMNS.blocked);
+}
+
+function moveToNormal(name) {
+  moveGame(name, COLUMNS.normal);
+}
+
+function matchesGameSearch(name) {
+  const query = state.filterQuery.trim().toLowerCase();
+  if (!query) return true;
+
+  const game = state.games.find((entry) => entry.name === name);
+  const campaigns = state.campaigns.filter((campaign) => campaign.game?.name === name);
+  const haystack = [
+    name,
+    game?.id,
+    ...campaigns.flatMap((campaign) => [
+      campaign.name,
+      campaign.status,
+      ...(campaign.drops || []).map((drop) => drop.name),
+    ]),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  return haystack.includes(query);
+}
+
+function removeGame(name) {
+  removeFromSavedLists(name);
   scheduleSave();
   renderBoards();
 }
 
-function moveToNormal(name) {
-  state.settings.priority = state.settings.priority.filter((item) => item !== name);
-  state.settings.exclude = state.settings.exclude.filter((item) => item !== name);
+function removeAllStaleGames() {
+  const stale = Array.from(normalizeLists().stale);
+  if (stale.length === 0) return;
+  const confirmed = window.confirm(
+    `Remove ${stale.length} stale game${stale.length === 1 ? "" : "s"} from Priority and Blocked? This updates settings.json.`
+  );
+  if (!confirmed) return;
+
+  const staleSet = new Set(stale);
+  state.settings.priority = state.settings.priority.filter((name) => !staleSet.has(name));
+  state.settings.exclude = state.settings.exclude.filter((name) => !staleSet.has(name));
   scheduleSave();
   renderBoards();
 }
@@ -211,7 +900,430 @@ function movePriority(name, direction) {
   renderBoards();
 }
 
+function canStartCardDrag(event) {
+  if (event.pointerType === "mouse" && event.button !== 0) return false;
+  if (event.isPrimary === false) return false;
+  return !event.target.closest(DRAG_INTERACTIVE_SELECTOR);
+}
+
+function createDragGhost(item) {
+  const rect = item.getBoundingClientRect();
+  const ghost = item.cloneNode(true);
+  ghost.classList.add("drag-ghost");
+  ghost.classList.remove("dragging", "insert-before", "insert-after");
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.style.width = `${rect.width}px`;
+  ghost.style.minHeight = `${rect.height}px`;
+  document.body.appendChild(ghost);
+  return { ghost, rect };
+}
+
+function removeDragGhost(drag) {
+  if (drag?.ghost) {
+    drag.ghost.remove();
+  }
+}
+
+function dragDistance(drag, event) {
+  return Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+}
+
+function moveDragGhost(drag, clientX, clientY) {
+  const x = clientX - drag.offsetX;
+  const y = clientY - drag.offsetY;
+  drag.ghost.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+}
+
+function allDropLists() {
+  return [elements.priorityList, elements.normalList, elements.blockedList].filter(Boolean);
+}
+
+function distanceOutsideRect(clientX, clientY, rect) {
+  const dx = Math.max(rect.left - clientX, 0, clientX - rect.right);
+  const dy = Math.max(rect.top - clientY, 0, clientY - rect.bottom);
+  return Math.hypot(dx, dy);
+}
+
+function findListAtPoint(clientX, clientY) {
+  const hit = document.elementFromPoint(clientX, clientY);
+  const directList = hit?.closest(".list");
+  if (directList) return directList;
+
+  let best = null;
+  for (const list of allDropLists()) {
+    const rect = list.getBoundingClientRect();
+    const withinExpandedRect =
+      clientX >= rect.left - DRAG_LIST_HIT_PADDING &&
+      clientX <= rect.right + DRAG_LIST_HIT_PADDING &&
+      clientY >= rect.top - DRAG_LIST_VERTICAL_PADDING &&
+      clientY <= rect.bottom + DRAG_LIST_VERTICAL_PADDING;
+    if (!withinExpandedRect) continue;
+
+    const distance = distanceOutsideRect(clientX, clientY, rect);
+    if (!best || distance < best.distance) {
+      best = { list, distance };
+    }
+  }
+  return best?.list || null;
+}
+
+function insertionBeforeName(list, clientY) {
+  const items = Array.from(list.querySelectorAll(".list-item")).filter(
+    (item) => item.dataset.name !== state.draggedName
+  );
+  for (const item of items) {
+    const rect = item.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) {
+      return item.dataset.name;
+    }
+  }
+  return null;
+}
+
+function renderPointerDropPlacement(list, beforeName) {
+  clearDropIndicators();
+  list.classList.add("drop-target");
+
+  if (beforeName) {
+    const beforeItem = Array.from(list.querySelectorAll(".list-item")).find(
+      (item) => item.dataset.name === beforeName
+    );
+    beforeItem?.classList.add("insert-before");
+  } else {
+    list.classList.add("drop-at-end");
+  }
+
+  state.dragPlacement = {
+    column: list.dataset.column,
+    beforeName,
+  };
+}
+
+function updatePointerDropPlacement(clientX, clientY) {
+  const list = findListAtPoint(clientX, clientY);
+  if (!list) return;
+  renderPointerDropPlacement(list, insertionBeforeName(list, clientY));
+}
+
+function stopDragEdgeScroll() {
+  const drag = state.pointerDrag;
+  if (!drag) return;
+  drag.scrollVelocity = 0;
+  if (drag.scrollFrame) {
+    cancelAnimationFrame(drag.scrollFrame);
+    drag.scrollFrame = null;
+  }
+}
+
+function runDragEdgeScroll() {
+  const drag = state.pointerDrag;
+  if (!drag?.active || !drag.scrollVelocity) {
+    if (drag) drag.scrollFrame = null;
+    return;
+  }
+
+  window.scrollBy(0, drag.scrollVelocity);
+  updatePointerDropPlacement(drag.clientX, drag.clientY);
+  drag.scrollFrame = requestAnimationFrame(runDragEdgeScroll);
+}
+
+function updateDragEdgeScroll(clientY) {
+  const drag = state.pointerDrag;
+  if (!drag?.active) return;
+
+  const viewportHeight = window.innerHeight;
+  let velocity = 0;
+  if (clientY < DRAG_EDGE_SCROLL_ZONE) {
+    velocity =
+      -DRAG_MAX_SCROLL_SPEED * ((DRAG_EDGE_SCROLL_ZONE - clientY) / DRAG_EDGE_SCROLL_ZONE);
+  } else if (clientY > viewportHeight - DRAG_EDGE_SCROLL_ZONE) {
+    velocity =
+      DRAG_MAX_SCROLL_SPEED *
+      ((clientY - (viewportHeight - DRAG_EDGE_SCROLL_ZONE)) / DRAG_EDGE_SCROLL_ZONE);
+  }
+
+  drag.scrollVelocity = Math.max(
+    -DRAG_MAX_SCROLL_SPEED,
+    Math.min(DRAG_MAX_SCROLL_SPEED, velocity)
+  );
+  if (drag.scrollVelocity && !drag.scrollFrame) {
+    drag.scrollFrame = requestAnimationFrame(runDragEdgeScroll);
+  } else if (!drag.scrollVelocity && drag.scrollFrame) {
+    cancelAnimationFrame(drag.scrollFrame);
+    drag.scrollFrame = null;
+  }
+}
+
+function startPointerDrag(event) {
+  const item = state.pointerDrag?.item;
+  if (!item) return;
+
+  const { ghost, rect } = createDragGhost(item);
+  state.pointerDrag = {
+    ...state.pointerDrag,
+    active: true,
+    ghost,
+    offsetX: event.clientX - rect.left,
+    offsetY: event.clientY - rect.top,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    scrollVelocity: 0,
+    scrollFrame: null,
+  };
+  state.draggedName = item.dataset.name;
+  state.dragPlacement = null;
+  item.classList.add("dragging");
+  document.body.classList.add("is-card-dragging");
+  moveDragGhost(state.pointerDrag, event.clientX, event.clientY);
+  updatePointerDropPlacement(event.clientX, event.clientY);
+}
+
+function clearPointerDrag() {
+  const drag = state.pointerDrag;
+  stopDragEdgeScroll();
+  if (drag?.item?.hasPointerCapture?.(drag.pointerId)) {
+    drag.item.releasePointerCapture(drag.pointerId);
+  }
+  removeDragGhost(drag);
+  drag?.item?.classList.remove("dragging");
+  document.body.classList.remove("is-card-dragging");
+  state.pointerDrag = null;
+  state.draggedName = null;
+  state.dragPlacement = null;
+  clearDropIndicators();
+}
+
+function finishPointerDrag(event, { commit }) {
+  const drag = state.pointerDrag;
+  if (!drag) return;
+
+  if (drag.item.hasPointerCapture?.(drag.pointerId)) {
+    drag.item.releasePointerCapture(drag.pointerId);
+  }
+
+  const name = drag.name;
+  const placement = state.dragPlacement;
+  const wasActive = drag.active;
+  clearPointerDrag();
+
+  if (commit && wasActive && placement?.column) {
+    event.preventDefault();
+    moveGame(name, placement.column, placement.beforeName || null);
+  }
+}
+
+function handleDragPointerDown(event) {
+  if (!canStartCardDrag(event)) return;
+  const item = event.currentTarget;
+  state.pointerDrag = {
+    active: false,
+    item,
+    name: item.dataset.name,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    clientX: event.clientX,
+    clientY: event.clientY,
+  };
+  item.setPointerCapture?.(event.pointerId);
+}
+
+function handleDragPointerMove(event) {
+  let drag = state.pointerDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+
+  if (!drag.active) {
+    if (dragDistance(drag, event) < DRAG_ACTIVATION_PX) return;
+    startPointerDrag(event);
+    drag = state.pointerDrag;
+    if (!drag) return;
+  }
+
+  event.preventDefault();
+  drag.clientX = event.clientX;
+  drag.clientY = event.clientY;
+  moveDragGhost(drag, event.clientX, event.clientY);
+  updatePointerDropPlacement(event.clientX, event.clientY);
+  updateDragEdgeScroll(event.clientY);
+}
+
+function handleDragPointerUp(event) {
+  const drag = state.pointerDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  finishPointerDrag(event, { commit: true });
+}
+
+function handleDragPointerCancel(event) {
+  const drag = state.pointerDrag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  finishPointerDrag(event, { commit: false });
+}
+
+function handleDragWheel() {
+  const drag = state.pointerDrag;
+  if (!drag?.active) return;
+  requestAnimationFrame(() => {
+    const latestDrag = state.pointerDrag;
+    if (latestDrag?.active) {
+      updatePointerDropPlacement(latestDrag.clientX, latestDrag.clientY);
+    }
+  });
+}
+
+function handleDragKeydown(event) {
+  if (event.key === "Escape" && state.pointerDrag?.active) {
+    event.preventDefault();
+    clearPointerDrag();
+  }
+}
+
+function handleDragStart(event) {
+  const item = event.currentTarget;
+  state.draggedName = item.dataset.name;
+  state.dragPlacement = null;
+  item.classList.add("dragging");
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", state.draggedName);
+}
+
+function handleDragEnd(event) {
+  event.currentTarget.classList.remove("dragging");
+  state.draggedName = null;
+  state.dragPlacement = null;
+  clearDropIndicators();
+}
+
+function clearDropIndicators() {
+  document.querySelectorAll(".list.drop-target, .list.drop-at-end").forEach((list) => {
+    list.classList.remove("drop-target", "drop-at-end");
+  });
+  document.querySelectorAll(".list-item.insert-before, .list-item.insert-after").forEach((item) => {
+    item.classList.remove("insert-before", "insert-after");
+  });
+}
+
+function nextItemName(targetItem) {
+  let next = targetItem.nextElementSibling;
+  while (next) {
+    if (next.classList.contains("list-item") && next.dataset.name !== state.draggedName) {
+      return next.dataset.name;
+    }
+    next = next.nextElementSibling;
+  }
+  return null;
+}
+
+function updateDropPlacement(list, event) {
+  clearDropIndicators();
+  list.classList.add("drop-target");
+
+  const targetItem = event.target.closest(".list-item");
+  if (targetItem && list.contains(targetItem) && targetItem.dataset.name !== state.draggedName) {
+    const rect = targetItem.getBoundingClientRect();
+    const isBefore = event.clientY < rect.top + rect.height / 2;
+    targetItem.classList.add(isBefore ? "insert-before" : "insert-after");
+    state.dragPlacement = {
+      column: list.dataset.column,
+      beforeName: isBefore ? targetItem.dataset.name : nextItemName(targetItem),
+    };
+    return;
+  }
+
+  list.classList.add("drop-at-end");
+  state.dragPlacement = {
+    column: list.dataset.column,
+    beforeName: null,
+  };
+}
+
+function handleDragOver(event) {
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  updateDropPlacement(event.currentTarget, event);
+}
+
+function handleDragLeave(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) {
+    state.dragPlacement = null;
+    clearDropIndicators();
+  }
+}
+
+function handleDrop(event) {
+  event.preventDefault();
+  const list = event.currentTarget;
+  const name = event.dataTransfer.getData("text/plain") || state.draggedName;
+  if (!name) return;
+
+  const targetColumn = state.dragPlacement?.column || list.dataset.column;
+  const beforeName = state.dragPlacement?.beforeName || null;
+  state.dragPlacement = null;
+  clearDropIndicators();
+  moveGame(name, targetColumn, beforeName);
+}
+
+function attachDropTarget(listEl) {
+  listEl.addEventListener("dragover", handleDragOver);
+  listEl.addEventListener("dragleave", handleDragLeave);
+  listEl.addEventListener("drop", handleDrop);
+}
+
+function activateTab(tabName, { focus = false } = {}) {
+  if (!elements.tabButtons.some((button) => button.dataset.tab === tabName)) {
+    tabName = "dashboard";
+  }
+
+  state.activeTab = tabName;
+  saveActiveTab(tabName);
+  for (const button of elements.tabButtons) {
+    const selected = button.dataset.tab === tabName;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focus) {
+      button.focus();
+    }
+  }
+
+  for (const panel of elements.tabPanels) {
+    const selected = panel.dataset.panel === tabName;
+    panel.classList.toggle("active", selected);
+    panel.hidden = !selected;
+  }
+}
+
+function restoreActiveTab() {
+  activateTab(getSavedTab() || state.activeTab);
+}
+
+function moveTabFocus(currentButton, direction) {
+  const currentIndex = elements.tabButtons.indexOf(currentButton);
+  if (currentIndex < 0) return;
+  const nextIndex =
+    (currentIndex + direction + elements.tabButtons.length) % elements.tabButtons.length;
+  activateTab(elements.tabButtons[nextIndex].dataset.tab, { focus: true });
+}
+
+function handleTabKeydown(event) {
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    moveTabFocus(event.currentTarget, 1);
+  } else if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    moveTabFocus(event.currentTarget, -1);
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    activateTab(elements.tabButtons[0].dataset.tab, { focus: true });
+  } else if (event.key === "End") {
+    event.preventDefault();
+    activateTab(elements.tabButtons[elements.tabButtons.length - 1].dataset.tab, {
+      focus: true,
+    });
+  }
+}
+
 function scheduleSave() {
+  state.settingsRevision += 1;
   setStatus("Saving...");
   if (state.saveTimer) {
     clearTimeout(state.saveTimer);
@@ -219,22 +1331,288 @@ function scheduleSave() {
   state.saveTimer = setTimeout(saveSettings, 600);
 }
 
+function scheduleNormalOrderSave() {
+  if (state.normalOrderSaveTimer) {
+    clearTimeout(state.normalOrderSaveTimer);
+  }
+  state.normalOrderSaveTimer = setTimeout(saveNormalOrder, 600);
+}
+
+async function saveNormalOrder() {
+  try {
+    await fetchJson("/api/drops/normal-order", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ normal_order: state.normalOrder.slice() }),
+    });
+  } catch (error) {
+    setStatus(`List order save failed: ${error.message}`);
+  }
+}
+
 async function saveSettings() {
+  if (state.saveInFlight) {
+    state.saveQueued = true;
+    return;
+  }
+
+  state.saveInFlight = true;
+  const revision = state.settingsRevision;
   try {
     const payload = {
-      priority: state.settings.priority,
-      exclude: state.settings.exclude,
+      priority: state.settings.priority.slice(),
+      exclude: state.settings.exclude.slice(),
       priority_mode: state.settings.priority_mode,
+      mine_all: Boolean(state.settings.mine_all),
+      enable_badges_emotes: Boolean(state.settings.enable_badges_emotes),
     };
     const data = await fetchJson("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    state.settings = data;
-    setStatus("Saved");
+    if (revision === state.settingsRevision) {
+      state.settings = {
+        ...state.settings,
+        ...data,
+        priority: payload.priority,
+        exclude: payload.exclude,
+      };
+      await loadMinerStatus();
+      setStatus(pendingApplyStatusMessage() || "Saved.");
+    }
   } catch (error) {
     setStatus(`Save failed: ${error.message}`);
+  } finally {
+    state.saveInFlight = false;
+    if (state.saveQueued) {
+      state.saveQueued = false;
+      saveSettings();
+    }
+  }
+}
+
+function latestTrackerTime(tracker) {
+  if (tracker.current?.updated_at) return tracker.current.updated_at;
+  const claims = tracker.claims || [];
+  return claims.length ? claims[claims.length - 1].claimed_at : null;
+}
+
+function formatTrackerDate(value) {
+  if (!value) return "never";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "unknown";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function rewardText(entry) {
+  const rewards = entry?.rewards || [];
+  if (rewards.length > 0) {
+    return rewards.map((reward) => reward.name).filter(Boolean).join(", ");
+  }
+  return entry?.drop?.name || "Unknown drop";
+}
+
+function rewardImageUrl(entry) {
+  const reward = (entry?.rewards || []).find((item) => item.image_url);
+  return reward?.image_url || "";
+}
+
+function createRewardContent(entry) {
+  const wrapper = document.createElement("span");
+  wrapper.className = "reward-content";
+  const imageUrl = rewardImageUrl(entry);
+  if (imageUrl) {
+    const image = document.createElement("img");
+    image.className = "reward-thumb";
+    image.src = imageUrl;
+    image.alt = "";
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    wrapper.appendChild(image);
+  } else {
+    const fallback = document.createElement("span");
+    fallback.className = "reward-thumb fallback";
+    fallback.setAttribute("aria-hidden", "true");
+    fallback.textContent = "?";
+    wrapper.appendChild(fallback);
+  }
+
+  const text = document.createElement("span");
+  text.textContent = rewardText(entry);
+  wrapper.appendChild(text);
+  return wrapper;
+}
+
+function renderTracker() {
+  const tracker = state.tracker || { current: null, claims: [] };
+  const current = tracker.current;
+  elements.trackerUpdated.textContent =
+    `Last update: ${formatTrackerDate(latestTrackerTime(tracker))}`;
+
+  if (current) {
+    const currentMinutes = current.progress?.current_minutes || 0;
+    const requiredMinutes = current.progress?.required_minutes || 0;
+    const percent = Math.round((current.progress?.percent || 0) * 100);
+    const channelName = current.channel?.name || current.channel?.login || "No channel";
+    const itemPosition = currentItemPositionText(current);
+    const context = [
+      itemPosition,
+      current.game?.name || "Unknown application",
+      current.campaign?.name || "Unknown campaign",
+      channelName,
+    ].filter(Boolean);
+    elements.currentDropName.textContent = rewardText(current) || current.drop?.name || "Active drop";
+    elements.currentDropContext.textContent = context.join(" · ");
+    elements.currentProgressText.textContent = `${currentMinutes} / ${requiredMinutes} min`;
+    elements.currentProgressPercent.textContent = `${percent}%`;
+    elements.currentProgressBar.style.width = `${Math.max(0, Math.min(percent, 100))}%`;
+  } else {
+    elements.currentDropName.textContent = "No active drop";
+    elements.currentDropContext.textContent = "Waiting for miner progress.";
+    elements.currentProgressText.textContent = "0 / 0 min";
+    elements.currentProgressPercent.textContent = "0%";
+    elements.currentProgressBar.style.width = "0%";
+  }
+
+  const claims = (tracker.claims || []).slice().reverse();
+  elements.claimCount.textContent = claims.length;
+  updateDashboardStats();
+  elements.claimList.innerHTML = "";
+  if (claims.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No claimed drops recorded yet.";
+    elements.claimList.appendChild(empty);
+    return;
+  }
+
+  for (const claim of claims.slice(0, 20)) {
+    const row = document.createElement("div");
+    row.className = "claim-row";
+    const cells = [
+      ["Application", claim.game?.name || "Unknown", null],
+      ["Reward", "", createRewardContent(claim)],
+      ["Campaign", claim.campaign?.name || "Unknown", null],
+      ["Channel", claim.channel?.name || claim.channel?.login || "Unknown", null],
+    ];
+
+    for (const [label, value, content] of cells) {
+      const cell = document.createElement("div");
+      cell.className = "claim-cell";
+      const labelEl = document.createElement("span");
+      labelEl.className = "claim-label";
+      labelEl.textContent = label;
+      const valueEl = document.createElement("span");
+      valueEl.className = "claim-value";
+      if (content) {
+        valueEl.appendChild(content);
+      } else {
+        valueEl.textContent = value;
+      }
+      cell.append(labelEl, valueEl);
+      row.appendChild(cell);
+    }
+    elements.claimList.appendChild(row);
+  }
+}
+
+async function loadDropTracker() {
+  state.tracker = await fetchJson("/api/drop-tracker");
+  renderTracker();
+  renderBoards();
+}
+
+function connectTrackerStream() {
+  if (!window.EventSource) {
+    setStatus("Live tracker stream unavailable in this browser.");
+    return;
+  }
+
+  if (state.trackerStream) {
+    state.trackerStream.close();
+  }
+
+  state.trackerStream = new EventSource("/api/drop-tracker/stream");
+  state.trackerStream.onmessage = (event) => {
+    try {
+      state.tracker = JSON.parse(event.data);
+      renderTracker();
+      renderBoards();
+    } catch (error) {
+      setStatus(`Tracker stream parse failed: ${error.message}`);
+    }
+  };
+  state.trackerStream.onerror = () => {
+    elements.trackerUpdated.textContent = "Live tracker reconnecting...";
+  };
+}
+
+function renderLogs(data) {
+  const lines = data.lines || [];
+  if (!data.exists) {
+    elements.consoleOutput.textContent = data.message || "No miner log file found.";
+    elements.consoleMeta.textContent = "Log file missing";
+    return;
+  }
+
+  elements.consoleOutput.textContent = lines.join("\n");
+  elements.consoleMeta.textContent =
+    lines.length > 0
+      ? `${lines.length} lines from ${data.path || "log file"}`
+      : `${data.path || "Log file"} is empty`;
+  elements.consoleOutput.scrollTop = elements.consoleOutput.scrollHeight;
+}
+
+async function loadLogs() {
+  try {
+    renderLogs(await fetchJson("/api/logs?limit=100"));
+  } catch (error) {
+    elements.consoleMeta.textContent = `Log load failed: ${error.message}`;
+  }
+}
+
+function startLogUpdates() {
+  loadLogs();
+  if (state.logsTimer) {
+    clearInterval(state.logsTimer);
+  }
+  state.logsTimer = setInterval(loadLogs, 5000);
+}
+
+function stopLogUpdates() {
+  if (state.logsTimer) {
+    clearInterval(state.logsTimer);
+    state.logsTimer = null;
+  }
+}
+
+function renderAuth(data) {
+  if (data.authenticated) {
+    const login = data.login || data.user_id || "Twitch user";
+    elements.authStatus.textContent = `Logged in as ${login}`;
+    elements.authLink.textContent = "Profile";
+    elements.authLink.href = data.login_url || "https://www.twitch.tv";
+    return;
+  }
+
+  elements.authStatus.textContent = data.message || "No saved miner login";
+  elements.authLink.textContent = "Login";
+  elements.authLink.href = data.login_url || "https://www.twitch.tv/login";
+}
+
+async function loadAuth() {
+  try {
+    renderAuth(await fetchJson("/api/auth"));
+  } catch (error) {
+    renderAuth({
+      authenticated: false,
+      message: `Login check failed: ${error.message}`,
+      login_url: "https://www.twitch.tv/login",
+    });
   }
 }
 
@@ -242,15 +1620,17 @@ async function refreshAll() {
   setStatus("Loading settings...");
   let settingsError = null;
   let dropsError = null;
+  let trackerError = null;
+  let minerStatusError = null;
   try {
     await loadSettings();
   } catch (error) {
     settingsError = error;
   }
-  buildPriorityModeSelect();
+  buildSettingsControls();
   renderBoards();
 
-  setStatus("Loading Twitch data...");
+  setStatus("Loading cached Twitch data...");
   try {
     await loadDrops();
   } catch (error) {
@@ -258,25 +1638,96 @@ async function refreshAll() {
   }
   renderBoards();
 
+  try {
+    await loadAuth();
+    await loadDropTracker();
+  } catch (error) {
+    trackerError = error;
+    renderTracker();
+  }
+
+  try {
+    await loadMinerStatus();
+  } catch (error) {
+    minerStatusError = error;
+  }
+
   if (settingsError) {
     setStatus(`Settings load failed: ${settingsError.message}`);
   } else if (dropsError) {
-    setStatus(`Drops load failed: ${dropsError.message}`);
+    setStatus(`Cached drops load failed: ${dropsError.message}`);
+  } else if (trackerError) {
+    setStatus(`Drop tracker load failed: ${trackerError.message}`);
+  } else if (minerStatusError) {
+    setStatus(`Miner status load failed: ${minerStatusError.message}`);
   } else {
-    setStatus("Idle");
+    setStatus(pendingApplyStatusMessage() || "Idle");
   }
 }
 
 function attachHandlers() {
+  for (const button of elements.tabButtons) {
+    button.addEventListener("click", () => activateTab(button.dataset.tab));
+    button.addEventListener("keydown", handleTabKeydown);
+  }
+
   elements.priorityMode.addEventListener("change", (event) => {
     state.settings.priority_mode = event.target.value;
     scheduleSave();
   });
 
-  elements.refreshBtn.addEventListener("click", () => {
-    refreshAll();
+  elements.mineAll.addEventListener("change", (event) => {
+    state.settings.mine_all = event.target.checked;
+    scheduleSave();
   });
+
+  elements.enableBadgesEmotes.addEventListener("change", (event) => {
+    state.settings.enable_badges_emotes = event.target.checked;
+    scheduleSave();
+  });
+
+  elements.reloadMinerBtn.addEventListener("click", () => queueMinerAction("reload"));
+  elements.restartMinerBtn.addEventListener("click", () => queueMinerAction("restart"));
+
+  for (const button of elements.refreshButtons) {
+    button.addEventListener("click", refreshDrops);
+  }
+
+  elements.clearStaleBtn.addEventListener("click", removeAllStaleGames);
+  elements.gameSearch.addEventListener("input", (event) => {
+    state.filterQuery = event.target.value;
+    renderBoards();
+  });
+
+  elements.refreshTrackerBtn.addEventListener("click", async () => {
+    elements.refreshTrackerBtn.disabled = true;
+    try {
+      await loadDropTracker();
+    } catch (error) {
+      setStatus(`Drop tracker refresh failed: ${error.message}`);
+    } finally {
+      elements.refreshTrackerBtn.disabled = false;
+    }
+  });
+
+  elements.consolePanel.addEventListener("toggle", () => {
+    if (elements.consolePanel.open) {
+      startLogUpdates();
+    } else {
+      stopLogUpdates();
+    }
+  });
+
+  elements.refreshLogsBtn.addEventListener("click", loadLogs);
+  window.addEventListener("wheel", handleDragWheel, { passive: true });
+  window.addEventListener("keydown", handleDragKeydown);
+
+  attachDropTarget(elements.priorityList);
+  attachDropTarget(elements.normalList);
+  attachDropTarget(elements.blockedList);
 }
 
 attachHandlers();
+restoreActiveTab();
 refreshAll();
+connectTrackerStream();

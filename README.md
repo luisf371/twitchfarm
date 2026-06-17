@@ -25,6 +25,16 @@ Every several seconds, the application pretends to watch a particular stream by 
 - If you wish to keep the miner occupied with mining anything it can, beyond what you've selected via the Priority List, you can use the Priority Mode setting to specify the mining order for the rest of the games.
 - Make sure to link your Twitch account to game accounts on the [campaigns page](https://www.twitch.tv/drops/campaigns), to enable more games to be mined.
 
+### Docker multi-instance usage:
+
+The default `docker-compose.yml` remains the single-instance deployment path. For multiple isolated account instances from one app folder, run `./management.sh` on a Linux Docker host and use the interactive menu to create and start instances.
+
+- Per-instance account/runtime files are stored under `state/<instance>/`.
+- Shared derived image cache files are stored under `shared-cache/`.
+- New instances do not copy root-level `settings.json` or `cookies.jar`; complete login separately for each instance.
+- The WebGUI port range is configured near the top of `management.sh` with `PORT_RANGE_START` and `PORT_RANGE_SIZE`.
+- Multi-instance compose uses `docker-compose-multi.yml` and exports `TWITCH_MINER_STATE_DIR=/state` plus `TWITCH_MINER_CACHE_DIR=/cache` inside each container.
+
 ### Pictures:
 
 ![Main](https://user-images.githubusercontent.com/4180725/164298155-c0880ad7-6423-4419-8d73-f3c053730a1b.png)

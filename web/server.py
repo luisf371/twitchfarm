@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+import contextlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import http.cookies
+import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 import aiohttp
@@ -11,15 +18,40 @@ from yarl import URL
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-COOKIES_PATH = BASE_DIR / "cookies.jar"
-SETTINGS_PATH = BASE_DIR / "settings.json"
+DROP_TRACKER_STREAM_INTERVAL = 2
+DROP_TRACKER_HEARTBEAT_INTERVAL = 15
+RELOAD_APPLIED_KEYS = {
+    "priority",
+    "exclude",
+    "priority_mode",
+    "mine_all",
+    "enable_badges_emotes",
+}
+
+FILE_LOCKS: dict[Path, asyncio.Lock] = {}
 
 import sys
 sys.path.insert(0, str(BASE_DIR))
 
-from constants import ClientType, GQL_OPERATIONS, PriorityMode
-from settings import default_settings
-from utils import CHARS_HEX_LOWER, chunk, create_nonce, json_load, json_save
+from constants import (
+    ClientType,
+    COOKIES_PATH,
+    GQL_OPERATIONS,
+    LOG_PATH,
+    MINER_APPLY_REQUIRED_PATH,
+    MINER_CONTROL_PATH,
+    MINER_OVERRIDES_PATH,
+    PriorityMode,
+    SETTINGS_PATH,
+    STATE_DIR,
+)
+from drop_tracker import DROP_TRACKER_PATH, empty_drop_tracker, load_drop_tracker
+from settings import default_miner_overrides, default_settings
+from utils import CHARS_HEX_LOWER, _serialize, chunk, create_nonce, isonow, json_load
+
+
+WEB_CACHE_PATH = STATE_DIR / "web_cache.json"
+ALT_LOG_PATH = STATE_DIR / "logs" / "miner.log"
 
 
 @dataclass
@@ -32,15 +64,213 @@ class AuthContext:
     session_id: str
 
 
+@dataclass
+class RefreshJob:
+    token: str
+    status: str
+    message: str
+    started_at: str
+    finished_at: str | None = None
+    progress: int = 0
+    total: int = 0
+    cache: dict[str, Any] | None = None
+    error: str | None = None
+
+    def serialize(self) -> dict[str, Any]:
+        return {
+            "token": self.token,
+            "status": self.status,
+            "message": self.message,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "progress": self.progress,
+            "total": self.total,
+            "cache": self.cache,
+            "error": self.error,
+        }
+
+
+def file_lock(file_path: Path) -> asyncio.Lock:
+    path = file_path.resolve()
+    lock = FILE_LOCKS.get(path)
+    if lock is None:
+        lock = asyncio.Lock()
+        FILE_LOCKS[path] = lock
+    return lock
+
+
+def write_json_atomic_sync(file_path: Path, data: dict[str, Any], *, sort: bool = False) -> None:
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            dir=file_path.parent,
+            delete=False,
+            encoding="utf-8",
+            prefix=f".{file_path.name}.",
+            suffix=".tmp",
+        ) as temp_file:
+            json.dump(data, temp_file, default=_serialize, sort_keys=sort, indent=4)
+            temp_name = temp_file.name
+        os.replace(temp_name, file_path)
+    finally:
+        if temp_name:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temp_name)
+
+
+async def save_json_atomic(file_path: Path, data: dict[str, Any], *, sort: bool = False) -> None:
+    async with file_lock(file_path):
+        await asyncio.to_thread(write_json_atomic_sync, file_path, data, sort=sort)
+
+
 def load_settings() -> dict[str, Any]:
     return json_load(SETTINGS_PATH, default_settings)
 
 
-def save_settings(settings: dict[str, Any]) -> None:
-    json_save(SETTINGS_PATH, settings, sort=True)
+async def save_settings(settings: dict[str, Any]) -> None:
+    await save_json_atomic(SETTINGS_PATH, settings, sort=True)
 
 
-def serialize_settings(settings: dict[str, Any]) -> dict[str, Any]:
+def load_miner_overrides() -> dict[str, Any]:
+    return json_load(MINER_OVERRIDES_PATH, default_miner_overrides)
+
+
+async def save_miner_overrides(overrides: dict[str, Any]) -> None:
+    await save_json_atomic(MINER_OVERRIDES_PATH, overrides, sort=True)
+
+
+def empty_apply_status() -> dict[str, Any]:
+    return {
+        "reload_required": False,
+        "restart_required": False,
+        "reload_keys": [],
+        "restart_keys": [],
+        "updated_at": None,
+    }
+
+
+def load_apply_status() -> dict[str, Any]:
+    if not MINER_APPLY_REQUIRED_PATH.exists():
+        return empty_apply_status()
+    try:
+        status = json_load(MINER_APPLY_REQUIRED_PATH, empty_apply_status(), merge=False)
+    except Exception:
+        return empty_apply_status()
+    reload_keys = [str(key) for key in status.get("reload_keys") or []]
+    restart_keys = [str(key) for key in status.get("restart_keys") or []]
+    return {
+        "reload_required": bool(reload_keys or status.get("reload_required", False)),
+        "restart_required": bool(restart_keys or status.get("restart_required", False)),
+        "reload_keys": reload_keys,
+        "restart_keys": restart_keys,
+        "updated_at": status.get("updated_at"),
+    }
+
+
+async def mark_apply_required(changed_keys: set[str]) -> None:
+    if not changed_keys:
+        return
+    async with file_lock(MINER_APPLY_REQUIRED_PATH):
+        current = load_apply_status()
+        reload_keys = set(current.get("reload_keys") or [])
+        restart_keys = set(current.get("restart_keys") or [])
+        reload_keys.update(key for key in changed_keys if key in RELOAD_APPLIED_KEYS)
+        status = {
+            "reload_required": bool(reload_keys),
+            "restart_required": bool(restart_keys),
+            "reload_keys": sorted(reload_keys),
+            "restart_keys": sorted(restart_keys),
+            "updated_at": isonow(),
+        }
+        await asyncio.to_thread(
+            write_json_atomic_sync,
+            MINER_APPLY_REQUIRED_PATH,
+            status,
+            sort=True,
+        )
+
+
+async def queue_miner_action(action: str) -> dict[str, Any]:
+    payload = {
+        "action": action,
+        "requested_at": isonow(),
+    }
+    async with file_lock(MINER_CONTROL_PATH):
+        await asyncio.to_thread(
+            write_json_atomic_sync,
+            MINER_CONTROL_PATH,
+            payload,
+            sort=True,
+        )
+    return payload
+
+
+def empty_drops_cache() -> dict[str, Any]:
+    return {
+        "refreshed_at": None,
+        "campaigns": [],
+        "games": [],
+        "normal_order": [],
+    }
+
+
+def serialize_drops_cache(cache: dict[str, Any]) -> dict[str, Any]:
+    refreshed_at = cache.get("refreshed_at")
+    if isinstance(refreshed_at, datetime):
+        refreshed_at = refreshed_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    elif refreshed_at is not None:
+        refreshed_at = str(refreshed_at)
+    return {
+        "refreshed_at": refreshed_at,
+        "campaigns": list(cache.get("campaigns") or []),
+        "games": list(cache.get("games") or []),
+        "normal_order": list(cache.get("normal_order") or []),
+    }
+
+
+def load_drops_cache() -> dict[str, Any]:
+    if not WEB_CACHE_PATH.exists():
+        return empty_drops_cache()
+    try:
+        cache = json_load(WEB_CACHE_PATH, empty_drops_cache(), merge=False)
+    except Exception:
+        return empty_drops_cache()
+    return serialize_drops_cache(cache)
+
+
+async def save_drops_cache(data: dict[str, Any]) -> dict[str, Any]:
+    async with file_lock(WEB_CACHE_PATH):
+        previous_order = list(load_drops_cache().get("normal_order") or [])
+        games = list(data.get("games") or [])
+        known = {str(game.get("name")) for game in games if game.get("name")}
+        cache = {
+            "refreshed_at": isonow(),
+            "campaigns": list(data.get("campaigns") or []),
+            "games": games,
+            "normal_order": [name for name in previous_order if name in known],
+        }
+        await asyncio.to_thread(write_json_atomic_sync, WEB_CACHE_PATH, cache, sort=True)
+        return cache
+
+
+async def save_normal_order(normal_order: list[str]) -> dict[str, Any]:
+    async with file_lock(WEB_CACHE_PATH):
+        cache = load_drops_cache()
+        known = {str(game.get("name")) for game in cache.get("games", []) if game.get("name")}
+        ordered = []
+        seen = set()
+        for name in normal_order:
+            if name in known and name not in seen:
+                ordered.append(name)
+                seen.add(name)
+        cache["normal_order"] = ordered
+        await asyncio.to_thread(write_json_atomic_sync, WEB_CACHE_PATH, cache, sort=True)
+        return cache
+
+
+def serialize_settings(settings: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     priority_mode = settings.get("priority_mode", PriorityMode.PRIORITY_ONLY)
     if isinstance(priority_mode, PriorityMode):
         priority_mode_name = priority_mode.name
@@ -50,6 +280,8 @@ def serialize_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "priority": list(settings.get("priority", [])),
         "exclude": list(settings.get("exclude", [])),
         "priority_mode": priority_mode_name,
+        "mine_all": bool(overrides.get("mine_all", False)),
+        "enable_badges_emotes": bool(overrides.get("enable_badges_emotes", False)),
     }
 
 
@@ -144,6 +376,35 @@ def extract_game_name(game: dict[str, Any] | None) -> str:
     return game.get("displayName") or game.get("name") or "Unknown Game"
 
 
+def serialize_reward(edge: dict[str, Any]) -> dict[str, Any]:
+    benefit = edge.get("benefit") or {}
+    return {
+        "id": benefit.get("id"),
+        "name": benefit.get("name"),
+        "type": benefit.get("distributionType"),
+        "image_url": benefit.get("imageAssetURL"),
+    }
+
+
+def serialize_drop(drop: dict[str, Any]) -> dict[str, Any]:
+    self_data = drop.get("self") or {}
+    return {
+        "id": drop.get("id"),
+        "name": drop.get("name"),
+        "is_claimed": bool(self_data.get("isClaimed")),
+        "current_minutes": self_data.get("currentMinutesWatched") or 0,
+        "required_minutes": (
+            drop.get("requiredMinutesWatched")
+            or drop.get("requiredMinutes")
+            or 0
+        ),
+        "rewards": [
+            serialize_reward(edge)
+            for edge in (drop.get("benefitEdges") or [])
+        ],
+    }
+
+
 def serialize_campaign(campaign: dict[str, Any]) -> dict[str, Any]:
     game = campaign.get("game") or {}
     return {
@@ -155,17 +416,15 @@ def serialize_campaign(campaign: dict[str, Any]) -> dict[str, Any]:
             "name": extract_game_name(game),
         },
         "drops": [
-            {
-                "id": drop.get("id"),
-                "name": drop.get("name"),
-                "requiredMinutes": drop.get("requiredMinutes"),
-            }
+            serialize_drop(drop)
             for drop in (campaign.get("timeBasedDrops") or [])
         ],
     }
 
 
-async def fetch_campaigns() -> dict[str, Any]:
+async def fetch_campaigns(
+    progress_callback: Callable[[int, int, str], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
     cookie_jar = aiohttp.CookieJar()
     if COOKIES_PATH.exists():
         try:
@@ -201,9 +460,12 @@ async def fetch_campaigns() -> dict[str, Any]:
         available_campaigns = [
             c for c in available_list if c.get("status") in applicable_statuses
         ]
+        if progress_callback:
+            await progress_callback(0, len(available_campaigns), "Loading campaign details")
 
         detailed_campaigns: list[dict[str, Any]] = []
         channel_login = auth.login or auth.user_id
+        processed_campaigns = 0
         for batch in chunk(available_campaigns, 20):
             ops = [
                 GQL_OPERATIONS["CampaignDetails"].with_variables(
@@ -216,6 +478,13 @@ async def fetch_campaigns() -> dict[str, Any]:
                 data = response.get("data", {}).get("user", {}).get("dropCampaign")
                 if data:
                     detailed_campaigns.append(data)
+            processed_campaigns += len(batch)
+            if progress_callback:
+                await progress_callback(
+                    processed_campaigns,
+                    len(available_campaigns),
+                    "Loading campaign details",
+                )
 
     games = {}
     for campaign in detailed_campaigns:
@@ -239,36 +508,338 @@ async def handle_index(_request: web.Request) -> web.FileResponse:
 
 async def handle_settings_get(_request: web.Request) -> web.Response:
     settings = load_settings()
-    return web.json_response(serialize_settings(settings))
+    overrides = load_miner_overrides()
+    return web.json_response(serialize_settings(settings, overrides))
 
 
 async def handle_settings_post(request: web.Request) -> web.Response:
     payload = await request.json()
-    settings = load_settings()
+    async with file_lock(SETTINGS_PATH):
+        async with file_lock(MINER_OVERRIDES_PATH):
+            settings = load_settings()
+            overrides = load_miner_overrides()
+            changed_keys: set[str] = set()
 
-    if "priority" in payload:
-        settings["priority"] = [str(item) for item in payload["priority"]]
-    if "exclude" in payload:
-        settings["exclude"] = {str(item) for item in payload["exclude"]}
-    if "priority_mode" in payload:
-        settings["priority_mode"] = parse_priority_mode(payload["priority_mode"])
+            if "priority" in payload:
+                next_priority = [str(item) for item in payload["priority"]]
+                if list(settings.get("priority", [])) != next_priority:
+                    changed_keys.add("priority")
+                settings["priority"] = next_priority
+            if "exclude" in payload:
+                next_exclude = {str(item) for item in payload["exclude"]}
+                if set(settings.get("exclude", set())) != next_exclude:
+                    changed_keys.add("exclude")
+                settings["exclude"] = next_exclude
+            if "priority_mode" in payload:
+                next_priority_mode = parse_priority_mode(payload["priority_mode"])
+                if settings.get("priority_mode") != next_priority_mode:
+                    changed_keys.add("priority_mode")
+                settings["priority_mode"] = next_priority_mode
+            if "mine_all" in payload:
+                next_mine_all = bool(payload["mine_all"])
+                if bool(overrides.get("mine_all", False)) != next_mine_all:
+                    changed_keys.add("mine_all")
+                overrides["mine_all"] = next_mine_all
+            if "enable_badges_emotes" in payload:
+                next_enable_badges_emotes = bool(payload["enable_badges_emotes"])
+                if bool(overrides.get("enable_badges_emotes", False)) != next_enable_badges_emotes:
+                    changed_keys.add("enable_badges_emotes")
+                overrides["enable_badges_emotes"] = next_enable_badges_emotes
 
-    save_settings(settings)
-    return web.json_response(serialize_settings(settings))
+            await asyncio.gather(
+                asyncio.to_thread(write_json_atomic_sync, SETTINGS_PATH, settings, sort=True),
+                asyncio.to_thread(
+                    write_json_atomic_sync,
+                    MINER_OVERRIDES_PATH,
+                    overrides,
+                    sort=True,
+                ),
+            )
+            await mark_apply_required(changed_keys)
+            return web.json_response(serialize_settings(settings, overrides))
+
+
+async def handle_miner_status(_request: web.Request) -> web.Response:
+    return web.json_response(load_apply_status())
+
+
+async def handle_miner_reload(_request: web.Request) -> web.Response:
+    payload = await queue_miner_action("reload")
+    return web.json_response(
+        {"status": "queued", **payload},
+        status=202,
+    )
+
+
+async def handle_miner_restart(_request: web.Request) -> web.Response:
+    payload = await queue_miner_action("restart")
+    return web.json_response(
+        {"status": "queued", **payload},
+        status=202,
+    )
+
+
+async def handle_auth_get(_request: web.Request) -> web.Response:
+    cookie_jar = aiohttp.CookieJar()
+    if COOKIES_PATH.exists():
+        try:
+            cookie_jar.load(COOKIES_PATH)
+        except Exception:
+            http.cookies.Morsel._reserved.setdefault("partitioned", "Partitioned")
+            try:
+                cookie_jar.load(COOKIES_PATH)
+            except Exception:
+                cookie_jar.clear()
+
+    timeout = aiohttp.ClientTimeout(total=8)
+    async with aiohttp.ClientSession(timeout=timeout, cookie_jar=cookie_jar) as session:
+        try:
+            auth = await get_auth_context(session)
+        except web.HTTPUnauthorized as exc:
+            return web.json_response({
+                "authenticated": False,
+                "login_url": "https://www.twitch.tv/login",
+                "message": exc.text,
+            })
+        except Exception as exc:
+            return web.json_response({
+                "authenticated": False,
+                "login_url": "https://www.twitch.tv/login",
+                "message": str(exc),
+            })
+
+    return web.json_response({
+        "authenticated": True,
+        "login": auth.login,
+        "user_id": auth.user_id,
+        "login_url": f"https://www.twitch.tv/{auth.login}" if auth.login else "https://www.twitch.tv",
+    })
 
 
 async def handle_drops_get(_request: web.Request) -> web.Response:
-    data = await fetch_campaigns()
-    return web.json_response(data)
+    return web.json_response(load_drops_cache())
+
+
+async def handle_drops_normal_order(request: web.Request) -> web.Response:
+    payload = await request.json()
+    normal_order = [str(item) for item in payload.get("normal_order", [])]
+    return web.json_response(await save_normal_order(normal_order))
+
+
+def active_refresh_job(app: web.Application) -> RefreshJob | None:
+    for job in app["refresh_jobs"].values():
+        if job.status == "running":
+            return job
+    return None
+
+
+async def run_drops_refresh(_app: web.Application, job: RefreshJob) -> None:
+    async def update_progress(progress: int, total: int, message: str) -> None:
+        job.progress = progress
+        job.total = total
+        job.message = message
+
+    try:
+        data = await fetch_campaigns(update_progress)
+        cache = await save_drops_cache(data)
+    except web.HTTPException as exc:
+        job.status = "failed"
+        job.error = exc.text or exc.reason
+        job.message = "Refresh failed"
+    except Exception as exc:
+        job.status = "failed"
+        job.error = str(exc)
+        job.message = "Refresh failed"
+    else:
+        job.status = "complete"
+        job.message = "Refresh complete"
+        job.cache = cache
+        job.progress = max(job.progress, job.total)
+    finally:
+        job.finished_at = isonow()
+
+
+async def handle_drops_refresh(request: web.Request) -> web.Response:
+    async with request.app["refresh_lock"]:
+        job = active_refresh_job(request.app)
+        if job is None:
+            token = create_nonce(CHARS_HEX_LOWER, 16)
+            job = RefreshJob(
+                token=token,
+                status="running",
+                message="Starting Twitch refresh",
+                started_at=isonow(),
+            )
+            request.app["refresh_jobs"][token] = job
+            request.app["refresh_tasks"][token] = asyncio.create_task(
+                run_drops_refresh(request.app, job)
+            )
+
+    return web.json_response(
+        job.serialize(),
+        status=202,
+        headers={"Location": f"/api/drops/refresh/{job.token}"},
+    )
+
+
+async def handle_drops_refresh_status(request: web.Request) -> web.Response:
+    token = request.match_info["token"]
+    job = request.app["refresh_jobs"].get(token)
+    if job is None:
+        raise web.HTTPNotFound(text="Refresh job not found")
+    return web.json_response(job.serialize())
+
+
+async def handle_drop_tracker_get(_request: web.Request) -> web.Response:
+    try:
+        tracker = load_drop_tracker()
+    except Exception:
+        tracker = empty_drop_tracker()
+    return web.json_response(tracker)
+
+
+def safe_load_drop_tracker() -> dict[str, Any]:
+    try:
+        return load_drop_tracker()
+    except Exception:
+        return empty_drop_tracker()
+
+
+async def write_sse(response: web.StreamResponse, data: dict[str, Any]) -> None:
+    payload = json.dumps(data, ensure_ascii=False)
+    await response.write(f"data: {payload}\n\n".encode("utf-8"))
+
+
+async def handle_drop_tracker_stream(request: web.Request) -> web.StreamResponse:
+    response = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+    await response.prepare(request)
+
+    last_signature: tuple[int | None, int | None] | None = None
+    last_heartbeat = asyncio.get_running_loop().time()
+
+    try:
+        while True:
+            stat = None
+            with contextlib.suppress(FileNotFoundError):
+                stat = await asyncio.to_thread(
+                    lambda: DROP_TRACKER_PATH.stat()
+                )
+            signature = (
+                stat.st_mtime_ns if stat else None,
+                stat.st_size if stat else None,
+            )
+            now = asyncio.get_running_loop().time()
+
+            if signature != last_signature:
+                await write_sse(response, safe_load_drop_tracker())
+                last_signature = signature
+                last_heartbeat = now
+            elif now - last_heartbeat >= DROP_TRACKER_HEARTBEAT_INTERVAL:
+                await response.write(b": heartbeat\n\n")
+                last_heartbeat = now
+
+            await asyncio.sleep(DROP_TRACKER_STREAM_INTERVAL)
+    except asyncio.CancelledError:
+        raise
+    except (ConnectionResetError, BrokenPipeError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            await response.write_eof()
+
+    return response
+
+
+def log_candidates() -> list[Path]:
+    return [ALT_LOG_PATH, LOG_PATH]
+
+
+def log_path() -> Path | None:
+    for candidate in log_candidates():
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def tail_lines(path: Path, limit: int) -> list[str]:
+    with open(path, "r", encoding="utf-8", errors="replace") as file:
+        return file.readlines()[-limit:]
+
+
+def display_path(path: Path) -> str:
+    for base in (BASE_DIR, STATE_DIR):
+        try:
+            return str(path.relative_to(base))
+        except ValueError:
+            pass
+    return str(path)
+
+
+async def handle_logs_get(request: web.Request) -> web.Response:
+    raw_limit = request.query.get("limit", "100")
+    try:
+        limit = max(1, min(int(raw_limit), 500))
+    except ValueError:
+        limit = 100
+    path = log_path()
+    if path is None:
+        return web.json_response({
+            "path": None,
+            "exists": False,
+            "lines": [],
+            "message": (
+                "No miner log file found. Start the miner with --log, or recreate "
+                "the Docker service so it uses the updated command."
+            ),
+            "candidates": [display_path(candidate) for candidate in log_candidates()],
+        })
+
+    lines = await asyncio.to_thread(tail_lines, path, limit)
+    return web.json_response({
+        "path": display_path(path),
+        "exists": True,
+        "lines": [line.rstrip("\n") for line in lines],
+    })
+
+
+async def cleanup_refresh_tasks(app: web.Application) -> None:
+    tasks = list(app["refresh_tasks"].values())
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def create_app() -> web.Application:
     app = web.Application()
+    app["refresh_jobs"] = {}
+    app["refresh_tasks"] = {}
+    app["refresh_lock"] = asyncio.Lock()
     app.router.add_get("/", handle_index)
+    app.router.add_get("/api/auth", handle_auth_get)
     app.router.add_get("/api/settings", handle_settings_get)
     app.router.add_post("/api/settings", handle_settings_post)
+    app.router.add_get("/api/miner/status", handle_miner_status)
+    app.router.add_post("/api/miner/reload", handle_miner_reload)
+    app.router.add_post("/api/miner/restart", handle_miner_restart)
     app.router.add_get("/api/drops", handle_drops_get)
+    app.router.add_post("/api/drops/normal-order", handle_drops_normal_order)
+    app.router.add_post("/api/drops/refresh", handle_drops_refresh)
+    app.router.add_get("/api/drops/refresh/{token}", handle_drops_refresh_status)
+    app.router.add_get("/api/drop-tracker", handle_drop_tracker_get)
+    app.router.add_get("/api/drop-tracker/stream", handle_drop_tracker_stream)
+    app.router.add_get("/api/logs", handle_logs_get)
     app.router.add_static("/static/", STATIC_DIR, show_index=False)
+    app.on_cleanup.append(cleanup_refresh_tasks)
     return app
 
 

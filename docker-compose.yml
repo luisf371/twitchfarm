@@ -14,8 +14,8 @@ services:
     # (constants like LOG_PATH/COOKIES_PATH typically live in repo dir)
     volumes:
       - ./:/app
-    # Add --log if you want the file log.txt alongside the code
-    command: ["python", "main.py", "--cli", "--all", "-vv"] #, "--log"]
+    # --log writes log.txt so the Web GUI console can tail miner output
+    command: ["python", "main.py", "--cli", "--all", "-vv", "--log"]
     restart: unless-stopped
   twitch-drops-web:
     build: .

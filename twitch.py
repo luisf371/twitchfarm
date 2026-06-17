@@ -19,6 +19,7 @@ from translate import _
 # NOTE: DO NOT import GUI at module import time; it pulls in Tk.
 # from gui import GUIManager   <-- removed (lazy-imported inside __init__)
 from channel import Channel
+from drop_tracker import update_current_drop
 from websocket import WebsocketPool
 from inventory import DropsCampaign
 from exceptions import (
@@ -40,6 +41,7 @@ from utils import (
     RateLimiter,
     AwaitableValue,
     ExponentialBackoff,
+    json_save,
 )
 from constants import (
     CALL,
@@ -49,6 +51,9 @@ from constants import (
     MAX_CHANNELS,
     GQL_OPERATIONS,
     WATCH_INTERVAL,
+    MINER_CONTROL_PATH,
+    MINER_APPLY_REQUIRED_PATH,
+    MINER_CONTROL_POLL_INTERVAL,
     State,
     ClientType,
     PriorityMode,
@@ -493,6 +498,9 @@ class Twitch:
 
         # Maintenance task
         self._mnt_task: asyncio.Task[None] | None = None
+        self._control_task: asyncio.Task[None] | None = None
+        self._pending_control_action: Literal["reload", "restart"] | None = None
+        self.exit_status: int = 0
 
     async def get_session(self) -> aiohttp.ClientSession:
         if (session := self._session) is not None:
@@ -532,6 +540,9 @@ class Twitch:
         if self._mnt_task is not None:
             self._mnt_task.cancel()
             self._mnt_task = None
+        if self._control_task is not None:
+            self._control_task.cancel()
+            self._control_task = None
         await self.websocket.stop(clear_topics=True)
         if self._session is not None:
             cookie_jar = cast(aiohttp.CookieJar, self._session.cookie_jar)
@@ -597,7 +608,10 @@ class Twitch:
                 break
             except ReloadRequest:
                 await self.shutdown()
-            except ExitRequest:
+                self.settings.reload()
+                self._clear_apply_required()
+            except ExitRequest as exc:
+                self.exit_status = exc.exit_code
                 break
             except aiohttp.ContentTypeError as exc:
                 raise RequestException(_("login", "unexpected_content")) from exc
@@ -612,6 +626,9 @@ class Twitch:
         if self._watching_task is not None:
             self._watching_task.cancel()
         self._watching_task = asyncio.create_task(self._watch_loop())
+        if self._control_task is not None:
+            self._control_task.cancel()
+        self._control_task = asyncio.create_task(self._control_poll_loop())
         self.websocket.add_topics([
             WebsocketTopic("User", "Drops", auth_state.user_id, self.process_drops),
             WebsocketTopic(
@@ -791,7 +808,7 @@ class Twitch:
                     new_watching = selected_channel
                 else:
                     for channel in sorted(channels.values(), key=self.get_priority):
-                        if self.can_watch(channel) and self.should_switch(channel):
+                        if self.should_switch(channel):
                             new_watching = channel
                             break
                 watching_channel = self.watching_channel.get_with_default(None)
@@ -812,6 +829,53 @@ class Twitch:
                 self.gui.status.update(_("gui", "status", "exiting"))
                 break
             await self._state_change.wait()
+            self._raise_pending_control_action()
+
+    def _clear_apply_required(self) -> None:
+        with suppress(Exception):
+            MINER_APPLY_REQUIRED_PATH.unlink(missing_ok=True)
+
+    def _reset_control_file(self) -> None:
+        with suppress(Exception):
+            json_save(
+                MINER_CONTROL_PATH,
+                {"action": "none", "requested_at": None},
+                sort=True,
+            )
+
+    def _read_control_action(self) -> Literal["reload", "restart"] | None:
+        try:
+            with open(MINER_CONTROL_PATH, "r", encoding="utf8") as file:
+                data = json.load(file)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        action = data.get("action")
+        if action in ("reload", "restart"):
+            return cast(Literal["reload", "restart"], action)
+        return None
+
+    async def _control_poll_loop(self) -> None:
+        while True:
+            await asyncio.sleep(MINER_CONTROL_POLL_INTERVAL)
+            action = self._read_control_action()
+            if action is None:
+                continue
+            logger.info("Miner control action requested: %s", action)
+            self._pending_control_action = action
+            self._reset_control_file()
+            self._state_change.set()
+            return
+
+    def _raise_pending_control_action(self) -> None:
+        action = self._pending_control_action
+        if action is None:
+            return
+        self._pending_control_action = None
+        if action == "reload":
+            raise ReloadRequest()
+        raise ExitRequest(0)
 
     async def _watch_sleep(self, delay: float) -> None:
         self._watching_restart.clear()
@@ -909,15 +973,17 @@ class Twitch:
                     channel.game is not None
                     and channel.drops_enabled
                     and channel.game in self.wanted_games
-                    or campaign.game.is_special_events()
+                    or campaign.game.is_special()
                 )
             ):
                 return True
         return False
 
     def should_switch(self, channel: Channel) -> bool:
+        if not self.can_watch(channel):
+            return False
         watching_channel = self.watching_channel.get_with_default(None)
-        if watching_channel is None:
+        if watching_channel is None or not self.can_watch(watching_channel):
             return True
         channel_order = self.get_priority(channel)
         watching_order = self.get_priority(watching_channel)
@@ -935,11 +1001,19 @@ class Twitch:
             status_text = _("status", "watching").format(channel=channel.name)
             self.print(status_text)
             self.gui.status.update(status_text)
+        try:
+            update_current_drop(self.get_active_drop(channel), channel)
+        except Exception:
+            logger.exception("Failed to update current drop tracker")
 
     def stop_watching(self):
         self.gui.clear_drop()
         self.watching_channel.clear()
         self.gui.channels.clear_watching()
+        try:
+            update_current_drop(None)
+        except Exception:
+            logger.exception("Failed to clear current drop tracker")
 
     def restart_watching(self):
         self.gui.progress.stop_timer()
@@ -1036,7 +1110,10 @@ class Twitch:
     async def process_notifications(self, user_id: int, message: "JsonType"):
         if message["type"] == "create-notification":
             data: "JsonType" = message["data"]["notification"]
-            if data["type"] == "user_drop_reward_reminder_notification":
+            if data["type"] in (
+                "user_drop_reward_reminder_notification",
+                "quests_viewer_reward_campaign_earned_emote",
+            ):
                 self.change_state(State.INVENTORY_FETCH)
                 await self.gql_request(
                     GQL_OPERATIONS["NotificationsDelete"].with_variables(
@@ -1130,8 +1207,8 @@ class Twitch:
                             if (
                                 single_retry
                                 and error_dict["message"] in (
-                                    "service error"
-                                    "PersistedQueryNotFound"
+                                    "service error",
+                                    "PersistedQueryNotFound",
                                 )
                             ):
                                 logger.error(
@@ -1181,7 +1258,7 @@ class Twitch:
         if stream_before is None:
             if stream_after is not None:
                 # Channel going ONLINE
-                if self.can_watch(channel) and self.should_switch(channel):
+                if self.should_switch(channel):
                     # we can watch the channel, and we should
                     self.print(_("status", "goes_online").format(channel=channel.name))
                     self.watch(channel)
@@ -1221,7 +1298,7 @@ class Twitch:
                     f"(🎁: {stream_before.drops_enabled and '✔' or '❌'} -> "
                     f"{stream_after.drops_enabled and '✔' or '❌'})"
                 )
-                if self.can_watch(channel) and self.should_switch(channel):
+                if self.should_switch(channel):
                     self.watch(channel)
     
         # Always refresh the channel’s line in the list (no-op in headless)

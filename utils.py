@@ -9,6 +9,7 @@ import random
 import string
 import asyncio
 import logging
+import tempfile
 import traceback
 import webbrowser
 import tkinter as tk
@@ -71,6 +72,7 @@ def format_traceback(exc: BaseException, **kwargs: Any) -> str:
 
 
 def lock_file(path: Path) -> tuple[bool, io.TextIOWrapper]:
+    path.parent.mkdir(parents=True, exist_ok=True)
     file = path.open('w', encoding="utf8")
     file.write('ツ')
     file.flush()
@@ -105,6 +107,10 @@ def timestamp(string: str) -> datetime:
         return datetime.strptime(string, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
     except ValueError:
         return datetime.strptime(string, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def isonow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 CHARS_ASCII = string.ascii_letters + string.digits
@@ -250,8 +256,26 @@ def json_load(path: Path, defaults: _JSON_T, *, merge: bool = True) -> _JSON_T:
 
 
 def json_save(path: Path, contents: Mapping[Any, Any], *, sort: bool = False) -> None:
-    with open(path, 'w', encoding="utf8") as file:
-        json.dump(contents, file, default=_serialize, sort_keys=sort, indent=4)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            'w',
+            dir=path.parent,
+            delete=False,
+            encoding="utf8",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+        ) as file:
+            json.dump(contents, file, default=_serialize, sort_keys=sort, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+            temp_name = file.name
+        os.replace(temp_name, path)
+    finally:
+        if temp_name:
+            with suppress(FileNotFoundError):
+                os.unlink(temp_name)
 
 
 def webopen(url: URL | str):
@@ -402,7 +426,7 @@ class AwaitableValue(Generic[_T]):
 
 
 class Game:
-    SPECIAL_EVENTS_GAME_ID: int = 509663
+    SPECIAL_GAME_IDS: set[int] = {509663, 509672}
 
     def __init__(self, data: JsonType):
         self.id: int = int(data["id"])
@@ -437,5 +461,8 @@ class Game:
         slug_text = re.sub(r'-{2,}', '-', slug_text.strip('-'))
         return slug_text
 
+    def is_special(self) -> bool:
+        return self.id in self.SPECIAL_GAME_IDS
+
     def is_special_events(self) -> bool:
-        return self.id == self.SPECIAL_EVENTS_GAME_ID
+        return self.is_special()

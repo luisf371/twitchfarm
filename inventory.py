@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from translate import _
 from channel import Channel
+from drop_tracker import record_claimed_drop, update_current_drop
 from exceptions import GQLException
 from constants import GQL_OPERATIONS, URLType
 from utils import timestamp, invalidate_cache, Game
@@ -168,6 +169,11 @@ class BaseDrop:
         result = await self._claim()
         if result:
             self.is_claimed = result
+            try:
+                channel = self._twitch.watching_channel.get_with_default(None)
+                record_claimed_drop(self, channel)
+            except Exception:
+                logger.exception("Failed to update drop tracker after claim")
             # notify the campaign about claiming
             # this will cause it to call our _on_claim, so no need to call it ourselves here
             self.campaign._on_claim()
@@ -294,6 +300,11 @@ class TimedDrop(BaseDrop):
         invalidate_cache(self, "progress", "remaining_minutes")
         self.campaign._on_minutes_changed()
         self._gui_inv.update_drop(self)
+        try:
+            channel = self._twitch.watching_channel.get_with_default(None)
+            update_current_drop(self, channel)
+        except Exception:
+            logger.exception("Failed to update current drop tracker")
 
     def _on_total_minutes_changed(self) -> None:
         invalidate_cache(self, "total_required_minutes", "total_remaining_minutes")
@@ -382,13 +393,23 @@ class DropsCampaign:
 
     @property
     def eligible(self) -> bool:
-        return self.linked or self.has_badge_or_emote
+        if self.has_badge_or_emote:
+            return self._twitch.settings.enable_badges_emotes
+        return self.linked
 
     @cached_property
     def has_badge_or_emote(self) -> bool:
         return any(
             benefit.type.is_badge_or_emote() for drop in self.drops for benefit in drop.benefits
         )
+
+    def _mine_all_enabled(self) -> bool:
+        return bool(getattr(self._twitch.settings, "mine_all", False))
+
+    def _can_mine_rewards(self) -> bool:
+        if self.has_badge_or_emote:
+            return bool(self._twitch.settings.enable_badges_emotes)
+        return self._mine_all_enabled() or self.linked
 
     @cached_property
     def finished(self) -> bool:
@@ -444,20 +465,13 @@ class DropsCampaign:
         if present (exposed via --all). If enabled, we ignore the 'linked' requirement
         and treat campaigns as eligible even if the account isn't connected.
         """
-        # Accept any of these setting names to minimize integration changes.
-        mine_all: bool = bool(
-            getattr(self._twitch.settings, "mine_all", False)
-            or getattr(self._twitch.settings, "all_campaigns", False)
-            or getattr(self._twitch.settings, "all", False)
-        )
-        eligible_ok = mine_all or self.eligible
         return (
-            eligible_ok and self.active and (
+            self._can_mine_rewards() and self.active and (
                 channel is None or (
                     (not self.allowed_channels or channel in self.allowed_channels)
                     and (
                         channel.game is not None and channel.game == self.game
-                        or self.game.is_special_events()
+                        or self.game.is_special()
                     )
                 )
             )
@@ -470,14 +484,8 @@ class DropsCampaign:
     def can_earn_within(self, stamp: datetime) -> bool:
         # Same as can_earn, but doesn't check the channel
         # and uses a future timestamp to see if we can earn this campaign later
-        mine_all: bool = bool(
-            getattr(self._twitch.settings, "mine_all", False)
-            or getattr(self._twitch.settings, "all_campaigns", False)
-            or getattr(self._twitch.settings, "all", False)
-        )
-        eligible_ok = mine_all or self.eligible
         return (
-            eligible_ok
+            self._can_mine_rewards()
             and self._valid
             and self.ends_at > datetime.now(timezone.utc)
             and self.starts_at < stamp

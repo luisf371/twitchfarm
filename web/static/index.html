@@ -4,70 +4,213 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Twitch Drops Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <div class="bg-shapes"></div>
+  <div class="bg-grid"></div>
   <div class="page">
-    <header class="hero">
-      <div>
+    <header class="topbar">
+      <div class="brand-block">
         <p class="eyebrow">Twitch Drops</p>
-        <h1>Campaign Control Desk</h1>
-        <p class="subhead">Sort games into priority, blocked, or normal and keep the miner settings in sync.</p>
+        <h1>Campaign Control</h1>
       </div>
-      <div class="stats">
-        <div class="stat">
-          <span class="stat-label">Campaigns</span>
-          <span class="stat-value" id="statCampaigns">0</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Games</span>
-          <span class="stat-value" id="statGames">0</span>
-        </div>
-        <div class="stat">
-          <span class="stat-label">Last Sync</span>
-          <span class="stat-value" id="statSync">--:--</span>
-        </div>
+      <nav class="tab-nav" role="tablist" aria-label="WebGUI sections">
+        <button class="tab-button active" id="tab-dashboard" type="button" role="tab" aria-selected="true" aria-controls="panel-dashboard" tabindex="0" data-tab="dashboard">Dashboard</button>
+        <button class="tab-button" id="tab-campaigns" type="button" role="tab" aria-selected="false" aria-controls="panel-campaigns" tabindex="-1" data-tab="campaigns">Campaigns</button>
+        <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab="settings">Settings</button>
+      </nav>
+      <div class="topbar-status">
+        <span class="status" id="saveStatus">Idle</span>
       </div>
     </header>
 
-    <section class="panel">
-      <div class="panel-row">
-        <div>
-          <label for="priorityMode">Priority mode</label>
-          <select id="priorityMode"></select>
-        </div>
-        <div class="actions">
-          <button class="button" id="refreshBtn">Refresh from Twitch</button>
-          <span class="status" id="saveStatus">Idle</span>
-        </div>
-      </div>
-      <p class="hint">Changes update <code>settings.json</code> on save. Restart the miner container to apply changes.</p>
-    </section>
+    <main class="workspace">
+      <section class="tab-panel active" id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" data-panel="dashboard">
+        <section class="dashboard-layout">
+          <div class="dashboard-main">
+            <section class="tracker-panel">
+              <div class="section-head">
+                <div>
+                  <h2>Current Progress</h2>
+                  <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
+                  <div class="auth-status">
+                    <span id="authStatus">Checking login...</span>
+                    <a id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Login</a>
+                  </div>
+                </div>
+                <div class="actions">
+                  <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch Inventory</a>
+                  <button class="button ghost" id="refreshTrackerBtn" type="button">Refresh Tracker</button>
+                </div>
+              </div>
 
-    <section class="boards">
-      <div class="board" id="priorityBoard">
-        <div class="board-head">
-          <h2>Priority</h2>
-          <span class="count" id="priorityCount">0</span>
-        </div>
-        <ul class="list" id="priorityList"></ul>
-      </div>
-      <div class="board" id="normalBoard">
-        <div class="board-head">
-          <h2>Normal</h2>
-          <span class="count" id="normalCount">0</span>
-        </div>
-        <ul class="list" id="normalList"></ul>
-      </div>
-      <div class="board" id="blockedBoard">
-        <div class="board-head">
-          <h2>Blocked</h2>
-          <span class="count" id="blockedCount">0</span>
-        </div>
-        <ul class="list" id="blockedList"></ul>
-      </div>
-    </section>
+              <div class="current-drop" id="currentDropPanel">
+                <div class="current-copy">
+                  <span class="stat-label">Current item</span>
+                  <h3 id="currentDropName">No active drop</h3>
+                  <p id="currentDropContext">Waiting for miner progress.</p>
+                </div>
+                <div class="progress-block">
+                  <div class="progress-meta">
+                    <span id="currentProgressText">0 / 0 min</span>
+                    <span id="currentProgressPercent">0%</span>
+                  </div>
+                  <div class="progress-track" aria-hidden="true">
+                    <span id="currentProgressBar"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="claim-log">
+              <div class="section-head compact">
+                <div>
+                  <h2>Claimed Drops</h2>
+                  <span class="refresh-meta">Most recent 20 entries</span>
+                </div>
+                <span class="count" id="claimCount">0</span>
+              </div>
+              <div class="claim-list" id="claimList"></div>
+            </section>
+          </div>
+
+          <aside class="dashboard-side">
+            <section class="stat-panel">
+              <div class="metric">
+                <span class="stat-label">Twitch campaigns</span>
+                <span class="stat-value" id="statCampaigns">0</span>
+              </div>
+              <div class="metric">
+                <span class="stat-label">Allowed applications</span>
+                <span class="stat-value" id="statAllowedCampaigns">0</span>
+              </div>
+              <div class="metric">
+                <span class="stat-label">Items acquired</span>
+                <span class="stat-value" id="statItemsAcquired">0</span>
+              </div>
+              <div class="metric">
+                <span class="stat-label">Games tracked</span>
+                <span class="stat-value" id="statGames">0</span>
+              </div>
+            </section>
+
+            <section class="sync-panel">
+              <div>
+                <h2>Campaign Sync</h2>
+                <span class="refresh-meta" id="refreshMeta">Last refreshed: never</span>
+              </div>
+              <button class="button" type="button" data-refresh-drops>Refresh Twitch</button>
+            </section>
+
+            <details class="console-panel" id="consolePanel">
+              <summary class="console-head">
+                <div>
+                  <h2>Console</h2>
+                  <span class="refresh-meta" id="consoleMeta">No log lines loaded</span>
+                </div>
+              </summary>
+              <div class="console-actions">
+                <button class="button ghost" id="refreshLogsBtn" type="button">Refresh Logs</button>
+              </div>
+              <pre class="console-output" id="consoleOutput"></pre>
+            </details>
+          </aside>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="panel-campaigns" role="tabpanel" aria-labelledby="tab-campaigns" data-panel="campaigns" hidden>
+        <section class="campaign-toolbar" aria-label="Campaign controls">
+          <label class="search-control" for="gameSearch">
+            <span>Search campaigns</span>
+            <input id="gameSearch" type="search" placeholder="Filter campaigns, games, and saved lists">
+          </label>
+          <div class="setting-control">
+            <label for="priorityMode">Priority mode</label>
+            <select id="priorityMode"></select>
+          </div>
+          <div class="toolbar-actions">
+            <button class="button" type="button" data-refresh-drops>Refresh from Twitch</button>
+            <button class="button danger ghost" id="clearStaleBtn" type="button">Clear Stale</button>
+            <span class="refresh-meta" id="campaignRefreshMeta">Last refreshed: never</span>
+          </div>
+        </section>
+
+        <section class="boards">
+          <div class="board" id="priorityBoard">
+            <div class="board-head">
+              <h2>Priority</h2>
+              <span class="count" id="priorityCount">0</span>
+            </div>
+            <ul class="list" id="priorityList"></ul>
+          </div>
+          <div class="board" id="normalBoard">
+            <div class="board-head">
+              <h2>Normal</h2>
+              <span class="count" id="normalCount">0</span>
+            </div>
+            <ul class="list" id="normalList"></ul>
+          </div>
+          <div class="board" id="blockedBoard">
+            <div class="board-head">
+              <h2>Blocked</h2>
+              <span class="count" id="blockedCount">0</span>
+            </div>
+            <ul class="list" id="blockedList"></ul>
+          </div>
+        </section>
+      </section>
+
+      <section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-panel="settings" hidden>
+        <section class="settings-panel">
+          <div class="section-head">
+            <div>
+              <h2>Mining Settings</h2>
+              <span class="refresh-meta">Fork-specific overrides are saved to miner overrides.</span>
+            </div>
+          </div>
+          <section class="miner-control" aria-label="Miner process controls">
+            <div class="miner-control-copy">
+              <span class="stat-label">Miner control</span>
+              <h3>Apply saved changes</h3>
+              <p id="minerControlMeta">Miner controls are ready.</p>
+            </div>
+            <div class="miner-actions">
+              <button class="button ghost" id="reloadMinerBtn" type="button">Reload Miner</button>
+              <button class="button restart" id="restartMinerBtn" type="button">Full Restart</button>
+            </div>
+          </section>
+          <div class="apply-notice" id="applyNotice" hidden>
+            <span class="notice-dot" aria-hidden="true"></span>
+            <div>
+              <h3 id="applyNoticeTitle">Apply pending</h3>
+              <p id="applyNoticeText">Saved settings are waiting for the miner.</p>
+            </div>
+          </div>
+          <div class="settings-grid">
+            <label class="toggle">
+              <input type="checkbox" id="mineAll">
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span>
+                <span class="toggle-title">Mine all available games</span>
+                <span class="toggle-copy">Bypass account-link filtering for eligible campaigns.</span>
+              </span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" id="enableBadgesEmotes">
+              <span class="toggle-track" aria-hidden="true"></span>
+              <span>
+                <span class="toggle-title">Include badge and emote rewards</span>
+                <span class="toggle-copy">Allow cosmetic reward campaigns in the mining list.</span>
+              </span>
+            </label>
+          </div>
+          <p class="hint">Priority and blocked assignments update <code>settings.json</code>. Mining toggles update <code>miner_overrides.json</code>.</p>
+        </section>
+      </section>
+    </main>
   </div>
 
   <script src="/static/app.js"></script>
