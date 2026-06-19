@@ -149,8 +149,55 @@ class _NullChannels:
         return _NullSink()
 
 class _NullProgress:
-    def stop_timer(self) -> None: pass
-    def minute_almost_done(self) -> bool: return False
+    # Mirrors gui.CampaignProgress's per-minute countdown so the headless watch
+    # loop can tell when a watched minute is (almost) complete. Without a real
+    # timer here, minute_almost_done() would always be False and the watch loop
+    # would never poll/bump drop progress.
+    ALMOST_DONE_SECONDS = 10
+
+    def __init__(self) -> None:
+        self._drop: Any = None
+        self._seconds: int = 0
+        self._timer_task: asyncio.Task[None] | None = None
+
+    async def _timer_loop(self) -> None:
+        self._seconds = 60
+        while self._seconds > 0:
+            await asyncio.sleep(1)
+            self._seconds -= 1
+        self._timer_task = None
+
+    def start_timer(self) -> None:
+        if self._timer_task is None:
+            if self._drop is None or getattr(self._drop, "remaining_minutes", 0) <= 0:
+                self._seconds = 60
+            else:
+                self._timer_task = asyncio.create_task(self._timer_loop())
+
+    def stop_timer(self) -> None:
+        if self._timer_task is not None:
+            self._timer_task.cancel()
+            self._timer_task = None
+
+    def minute_almost_done(self) -> bool:
+        # already or almost done
+        return self._timer_task is None or self._seconds <= self.ALMOST_DONE_SECONDS
+
+    def display(self, drop: Any, *, countdown: bool = True, subone: bool = False) -> None:
+        self._drop = drop
+        self.stop_timer()
+        if drop is None:
+            self._seconds = 0
+            return
+        if countdown:
+            self.start_timer()
+        elif subone:
+            # the watch loop will subtract this minute right after the first
+            # watch payload returns with a time update
+            self._seconds = 0
+        else:
+            self._seconds = 60
+
     def __getattr__(self, _name: str) -> _NullSink:
         return _NullSink()
 
@@ -180,7 +227,10 @@ class NullGUI:
     def prevent_close(self) -> None: pass
 
     # drop display used by inventory.py
-    def display_drop(self, drop: Any, *, countdown: bool = False, subone: bool = False) -> None:
+    def display_drop(self, drop: Any, *, countdown: bool = True, subone: bool = False) -> None:
+        # Drive the per-minute progress timer (as the desktop GUI used to), so the
+        # watch loop's minute_almost_done() gating keeps working in headless mode.
+        self.progress.display(drop, countdown=countdown, subone=subone)
         try:
             game = getattr(drop.campaign, "game", None)
             game_name = getattr(game, "name", "?") if game is not None else "?"
@@ -197,7 +247,8 @@ class NullGUI:
 
     # UX helpers referenced around shutdown/error flows
     def grab_attention(self, *a: Any, **k: Any) -> None: pass
-    def clear_drop(self, *a: Any, **k: Any) -> None: pass
+    def clear_drop(self, *a: Any, **k: Any) -> None:
+        self.progress.display(None)
 
     # async wait used in shutdown and in request() timeout handling
     async def wait_until_closed(self) -> None:
