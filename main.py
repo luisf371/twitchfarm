@@ -140,13 +140,10 @@ if __name__ == "__main__":
         )
         sys.exit(4)
 
-    # Apply the CLI override for --all (if present).
-    try:
-        if getattr(args, "mine_all", False):
-            settings.mine_all = True
-    except Exception:
-        # If settings.py wasn't updated with 'mine_all', this would raise.
-        pass
+    # The --all CLI override is honored transiently via Settings.__getattr__ (args
+    # take precedence over the file), so we deliberately do NOT assign it onto
+    # settings here: doing so would mark miner_overrides.json dirty and persist the
+    # transient flag, making --all "sticky" across future runs (and in the Web GUI).
 
     # ---------------- main ----------------
     def reset_miner_runtime_files() -> None:
