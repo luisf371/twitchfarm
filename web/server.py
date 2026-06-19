@@ -633,6 +633,20 @@ def active_refresh_job(app: web.Application) -> RefreshJob | None:
     return None
 
 
+def prune_finished_refresh_jobs(app: web.Application) -> None:
+    # Drop completed/failed jobs (and their tasks) so the in-memory maps don't
+    # grow without bound as refreshes are triggered over time. Running jobs are
+    # always kept so an in-flight poll can still resolve its token.
+    for token, job in list(app["refresh_jobs"].items()):
+        if job.status == "running":
+            continue
+        task = app["refresh_tasks"].get(token)
+        if task is not None and not task.done():
+            continue
+        app["refresh_tasks"].pop(token, None)
+        del app["refresh_jobs"][token]
+
+
 async def run_drops_refresh(_app: web.Application, job: RefreshJob) -> None:
     async def update_progress(progress: int, total: int, message: str) -> None:
         job.progress = progress
@@ -663,6 +677,7 @@ async def handle_drops_refresh(request: web.Request) -> web.Response:
     async with request.app["refresh_lock"]:
         job = active_refresh_job(request.app)
         if job is None:
+            prune_finished_refresh_jobs(request.app)
             token = create_nonce(CHARS_HEX_LOWER, 16)
             job = RefreshJob(
                 token=token,
@@ -739,7 +754,8 @@ async def handle_drop_tracker_stream(request: web.Request) -> web.StreamResponse
             now = asyncio.get_running_loop().time()
 
             if signature != last_signature:
-                await write_sse(response, safe_load_drop_tracker())
+                tracker = await asyncio.to_thread(safe_load_drop_tracker)
+                await write_sse(response, tracker)
                 last_signature = signature
                 last_heartbeat = now
             elif now - last_heartbeat >= DROP_TRACKER_HEARTBEAT_INTERVAL:
