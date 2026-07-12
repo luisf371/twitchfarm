@@ -40,3 +40,7 @@
 - WebGUI log API must not call `relative_to(BASE_DIR)` directly for state-dir logs; `/state/log.txt` is valid in multi mode, so format paths relative to either `BASE_DIR` or `STATE_DIR`.
 - Upstream commit `184abe2` JSON `.new` save/load should not be applied directly: this fork already uses stronger `NamedTemporaryFile` + `os.replace` atomic saves in `utils.json_save`; only ignore hidden `.*.tmp` leftovers.
 - Upstream IRL special-game support should keep `Game.is_special_events()` as an alias to avoid breaking fork/local references while moving call sites to `Game.is_special()`.
+
+## 2026-07-12
+- Windows checkout cannot represent the legacy translation paths in Git (? names and single-byte encoded accents); keep only lang/English.json because DEFAULT_LANG is English and the Web GUI is English-only.
+- The active watch path in channel.py uses Spade; keep GQL payload generation only as an unused fallback and re-raise ExitRequest/ReloadRequest from transport errors.
