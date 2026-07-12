@@ -44,3 +44,4 @@
 ## 2026-07-12
 - Windows checkout cannot represent the legacy translation paths in Git (? names and single-byte encoded accents); keep only lang/English.json because DEFAULT_LANG is English and the Web GUI is English-only.
 - The active watch path in channel.py uses Spade; keep GQL payload generation only as an unused fallback and re-raise ExitRequest/ReloadRequest from transport errors.
+- Headless `NullGUI.wait_until_closed()` must block on an `asyncio.Event`; a no-op wait turns `Twitch.request()` exponential backoff into a tight retry loop when Spade or another endpoint is unavailable.

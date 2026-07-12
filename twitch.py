@@ -207,10 +207,10 @@ class NullGUI:
     All methods/attributes are inert (logging-only); unknown attrs route to a
     no-op sink so any uncovered call degrades to a no-op instead of raising.
     """
-    close_requested: bool = False
     root: Any = None
 
     def __init__(self) -> None:
+        self._close_requested = asyncio.Event()
         self.tray = _NullTray()
         self.status = _NullStatus()
         self.login = _NullLoginForm()
@@ -219,12 +219,18 @@ class NullGUI:
         self.progress = _NullProgress()
         self.websockets = _NullSink()
 
+    @property
+    def close_requested(self) -> bool:
+        return self._close_requested.is_set()
+
     # lifecycle used in twitch.py
     def start(self) -> None: pass
     def stop(self) -> None: pass
-    def close(self) -> None: self.close_requested = True
+    def close(self) -> None:
+        self._close_requested.set()
     def close_window(self) -> None: pass
-    def prevent_close(self) -> None: pass
+    def prevent_close(self) -> None:
+        self._close_requested.clear()
 
     # drop display used by inventory.py
     def display_drop(self, drop: Any, *, countdown: bool = True, subone: bool = False) -> None:
@@ -252,13 +258,25 @@ class NullGUI:
 
     # async wait used in shutdown and in request() timeout handling
     async def wait_until_closed(self) -> None:
-        return
+        await self._close_requested.wait()
 
     # pass-through coro wrapper used in request()
     async def coro_unless_closed(self, awaitable: Any) -> Any:
-        if self.close_requested:
-            return None
-        return await awaitable
+        request_task = asyncio.ensure_future(awaitable)
+        close_task = asyncio.create_task(self._close_requested.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (request_task, close_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if close_task in done:
+                raise ExitRequest()
+            return await request_task
+        finally:
+            for task in (request_task, close_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(request_task, close_task, return_exceptions=True)
 
     # small helpers used in inventory fetch (no-op here)
     def set_games(self, *_a: Any, **_k: Any) -> None:
