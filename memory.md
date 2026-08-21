@@ -45,3 +45,16 @@
 - Windows checkout cannot represent the legacy translation paths in Git (? names and single-byte encoded accents); keep only lang/English.json because DEFAULT_LANG is English and the Web GUI is English-only.
 - The active watch path in channel.py uses Spade; keep GQL payload generation only as an unused fallback and re-raise ExitRequest/ReloadRequest from transport errors.
 - Headless `NullGUI.wait_until_closed()` must block on an `asyncio.Event`; a no-op wait turns `Twitch.request()` exponential backoff into a tight retry loop when Spade or another endpoint is unavailable.
+- Direct Spade tracking requires `spade.twitch.tv` to resolve normally; DNS/ad-block sinkholes commonly return `0.0.0.0`/`::`, causing `ClientConnectionError` retries even while Twitch GQL and PubSub remain connected.
+
+## 2026-08-21
+- The last contiguous upstream sync boundary is `b5e1993` (2026-05-31); `184abe2` was intentionally superseded by the fork's stronger atomic JSON save, while `d7446a7` and `b5e1993` were adapted in local `4352ecf`.
+- Local `3a8f343` later selectively adapted upstream `4148c71` (Spade watching), so it does not move the full-sync boundary past the missing `c5e6286` websocket compatibility fix.
+- Resume upstream review at `c5e6286`; also apply/review the missing `7f09d3a` and `a3fda85` GQL hash updates. `38f880e` is optional WebGUI logout/revoke work; intervening cache/desktop-GUI/build/translation commits do not apply to this headless English-only fork.
+- Upstream sync ledger (reviewed through `65d1092`, the 2026-08-06 upstream tip checked on 2026-08-21; next review starts after `65d1092`):
+  - Applied/adapted: `d7446a7` and `b5e1993` via local `4352ecf`; `4148c71` via local `3a8f343`; `c5e6286`, `7f09d3a`, and `a3fda85` in the current sync.
+  - Superseded: `184abe2` by the fork's stronger `utils.json_save` atomic-save implementation.
+  - Not applied (fork-inapplicable): `6680bbb` (removed image cache), `cce367b`, `abadd53`, `f225638`, `c233d5a`, `866663c` (non-English translations), `98f166d`, `3aec843` (desktop GUI), `8ecedcb`, and `65d1092` (upstream desktop packaging/CI).
+  - Optional/not applied: `38f880e`; port only as a WebGUI Twitch logout/token-revocation feature.
+- `c5e6286`, `7f09d3a`, and `a3fda85` verification passed: `constants`/`websocket` import cleanly, the three `GQL_OPERATIONS` hashes match upstream, and `ClientConnectionResetError` is covered by `ClientConnectionError`.
+- Multi-instance Compose services must declare `build: .`; `management.sh` passing `--build` does not make an image-only service build locally, so Compose otherwise tries to pull the local-only `twitch-drops-miner:v6` tag.
