@@ -308,9 +308,12 @@ class TimedDrop(BaseDrop):
         self._twitch.gui.inv.update_drop(self)
 
     def _update_real_minutes(self, delta: int) -> None:
+        # NOTE: Deviates from upstream, which falls through to "+= delta" after resetting
+        # to zero and so can leave a drop with negative minutes when Twitch reports fewer
+        # minutes than we hold. Only the reported drop is clamped by update_minutes.
         if self.real_current_minutes + delta < 0:
             self.real_current_minutes = 0
-        if self.real_current_minutes + delta < self.required_minutes:
+        elif self.real_current_minutes + delta < self.required_minutes:
             self.real_current_minutes += delta
         else:
             self.real_current_minutes = self.required_minutes
