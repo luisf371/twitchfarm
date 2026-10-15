@@ -43,9 +43,9 @@
 
 ## 2026-07-12
 - Windows checkout cannot represent the legacy translation paths in Git (? names and single-byte encoded accents); keep only lang/English.json because DEFAULT_LANG is English and the Web GUI is English-only.
-- The active watch path in channel.py uses Spade; keep GQL payload generation only as an unused fallback and re-raise ExitRequest/ReloadRequest from transport errors.
+- The active watch path in channel.py uses Spade; keep GQL payload generation only as an unused fallback and re-raise ExitRequest/ReloadRequest from transport errors. (Superseded 2026-10-15: the active path is playlist HEAD requests again; Spade is the unused `_send_watch_spade`.)
 - Headless `NullGUI.wait_until_closed()` must block on an `asyncio.Event`; a no-op wait turns `Twitch.request()` exponential backoff into a tight retry loop when Spade or another endpoint is unavailable.
-- Direct Spade tracking requires `spade.twitch.tv` to resolve normally; DNS/ad-block sinkholes commonly return `0.0.0.0`/`::`, causing `ClientConnectionError` retries even while Twitch GQL and PubSub remain connected.
+- Direct Spade tracking requires `spade.twitch.tv` to resolve normally; DNS/ad-block sinkholes commonly return `0.0.0.0`/`::`, causing `ClientConnectionError` retries even while Twitch GQL and PubSub remain connected. (Only relevant if Spade is the active path again; the playlist path does not use that host.)
 
 ## 2026-08-21
 - The last contiguous upstream sync boundary is `b5e1993` (2026-05-31); `184abe2` was intentionally superseded by the fork's stronger atomic JSON save, while `d7446a7` and `b5e1993` were adapted in local `4352ecf`.
@@ -58,3 +58,22 @@
   - Optional/not applied: `38f880e`; port only as a WebGUI Twitch logout/token-revocation feature.
 - `c5e6286`, `7f09d3a`, and `a3fda85` verification passed: `constants`/`websocket` import cleanly, the three `GQL_OPERATIONS` hashes match upstream, and `ClientConnectionResetError` is covered by `ClientConnectionError`.
 - Multi-instance Compose services must declare `build: .`; `management.sh` passing `--build` does not make an image-only service build locally, so Compose otherwise tries to pull the local-only `twitch-drops-miner:v6` tag.
+
+## 2026-10-15
+- Policy: upstream is the reference. Where upstream and fork code overlap, take upstream verbatim and record every deviation below. Fork-only seams to preserve: `mine_all`/`enable_badges_emotes` gating (`_can_mine_rewards` in `DropsCampaign._base_can_earn`/`can_earn_within`), the WebGUI drop tracker, the headless `NullGUI`/`_NullProgress`, atomic JSON saves, and English-only translations.
+- Upstream sync ledger (reviewed through `f693b0c`, the 2026-10-09 upstream tip checked 2026-10-15; next review starts after `f693b0c`):
+  - Applied: `0e4bc43` (Campaigns hash), `825bde3` ("request cancelled" retry), `d21c0d2` (Chrome 153 user agents), `f693b0c` (playlist HEAD watching), `b441007` + `378697a` (campaign-wide progress model). Catch-ups from before the ledger started: `6e08d1e`, `1c58913`, `7ad84d5`. Upstream names adopted: `GQL_QUERIES` and `GQLPersistedQuery` (introduced by `40000cf`).
+  - Not applied: `22d0c61` (whitespace in `gui.py`/`main.py` code this fork does not have).
+  - Pre-ledger audit of upstream core-file commits from 2025-08 to 2026-05-25: GQL hashes are identical to upstream, `can_watch` and the Spade URL pattern match upstream master, the remaining differences are GUI/macOS/dark-mode/translation commits or superseded by later commits.
+- Deviations from upstream:
+  - `TimedDrop._update_real_minutes` uses `elif` so a negative delta stops at zero; upstream falls through and leaves negative minutes (2 minutes with a delta of -10 gave -10).
+  - `Channel._send_watch_spade` keeps the fork's body (re-raises `ExitRequest`/`ReloadRequest`, catches `MinerException`) instead of upstream's `except RequestException`; it is unused.
+  - `DropsCampaign._track_current_drop` feeds the WebGUI tracker once per campaign update; upstream has no equivalent.
+  - `_base_can_earn`/`can_earn_within` keep `_can_mine_rewards()` instead of upstream's `eligible`.
+  - `ignore_channel_status` exists but has no caller here: upstream's only caller is `Channel._check_drops_enabled`, which this fork does not have.
+- Playlist watching sends one playlist GET plus one HEAD per chunk (about 15) each cycle per account; `WATCH_INTERVAL` is 20s and the loop waits 15s minus the send time before checking progress. No throttling was added, so keep this in mind for multi-instance setups on one IP.
+- Progress model: `real_current_minutes` is what Twitch confirmed, `extra_current_minutes` is a local estimate capped by `MAX_EXTRA_MINUTES` (15). Hitting the cap requests `CHANNEL_SWITCH` and makes that drop un-earnable until the next inventory fetch (hourly, on a claim or on a notification); this is upstream's own noted trade-off. A zero-delta report must still call `display()` (restarts the countdown) and reset the estimate.
+- `_NullInv.update_drop` logs one `Progress:` line per drop, so campaign-wide updates now log one line per drop in the campaign each minute (cosmetic).
+- Tracker: `drop_tracker.json` `current` is the earnable drop with the least time left in the campaign with the least time left (`first_drop`). The WebGUI only shows a live progress bar for that drop (`currentDropProgress` matches on drop id).
+- Priority order is only recomputed in `GAMES_UPDATE`, right after an inventory fetch, and `should_switch` compares rank only. `LOW_AVBL_FIRST` and `ENDING_SOONEST` can therefore move the miner off a nearly finished drop; an explicit priority list is ordered by the list and wins over availability. Twitch keeps the minutes, so the drop resumes later.
+- Validation done: compile and import checks, pyflakes (no new warnings), a differential test of `send_watch` against upstream (identical AST and identical requests across 8 scenarios), and scratch simulations of the progress model and tracker wiring. Not validated live against Twitch: after deploying, check that `Drop update from websocket` minutes advance. If they do not, the Spade path is still in `channel.py` as `_send_watch_spade`.
