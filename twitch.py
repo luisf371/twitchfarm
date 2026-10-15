@@ -1006,11 +1006,12 @@ class Twitch:
             if not channel.online:
                 self.stop_watching()
                 continue
-            succeeded: bool = await channel.send_watch()
             last_sent: float = time()
+            succeeded: bool = await channel.send_watch()
             if not succeeded:
                 logger.log(CALL, f"Watch requested failed for channel: {channel.name}")
-            await asyncio.sleep(20)
+            # wait ~15 seconds for a progress update
+            await asyncio.sleep(15 - min(time() - last_sent, 15))
             if self.gui.progress.minute_almost_done():
                 handled: bool = False
                 try:
