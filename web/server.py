@@ -370,6 +370,30 @@ async def gql_request(
         return await response.json()
 
 
+def dig(data: Any, *keys: str) -> Any:
+    """Walk nested dicts; None if any level is missing, null or not a dict."""
+    for key in keys:
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    return data
+
+
+def gql_error_messages(response: Any) -> list[str]:
+    """Twitch's own error text from a GQL response, if it carried any."""
+    if not isinstance(response, dict):
+        return []
+    messages: list[str] = []
+    for error in response.get("errors") or []:
+        if isinstance(error, dict):
+            messages.append(str(error.get("message") or error))
+        else:
+            messages.append(str(error))
+    if response.get("error"):
+        messages.append(f"{response['error']}: {response.get('message', '')}".rstrip(": "))
+    return messages
+
+
 def extract_game_name(game: dict[str, Any] | None) -> str:
     if not game:
         return "Unknown Game"
@@ -450,12 +474,13 @@ async def fetch_campaigns(
         campaigns_response = await gql_request(
             session, GQL_QUERIES["Campaigns"], headers
         )
-        available_list = (
-            campaigns_response.get("data", {})
-            .get("currentUser", {})
-            .get("dropCampaigns")
-            or []
-        )
+        current_user = dig(campaigns_response, "data", "currentUser")
+        if not isinstance(current_user, dict):
+            reason = "; ".join(gql_error_messages(campaigns_response)) or "no user in the response"
+            raise web.HTTPBadGateway(
+                text=f"Twitch returned no campaign data for this account ({reason})."
+            )
+        available_list = current_user.get("dropCampaigns") or []
         applicable_statuses = {"ACTIVE", "UPCOMING"}
         available_campaigns = [
             c for c in available_list if c.get("status") in applicable_statuses
@@ -464,6 +489,7 @@ async def fetch_campaigns(
             await progress_callback(0, len(available_campaigns), "Loading campaign details")
 
         detailed_campaigns: list[dict[str, Any]] = []
+        detail_errors: list[str] = []
         channel_login = auth.login or auth.user_id
         processed_campaigns = 0
         for batch in chunk(available_campaigns, 20):
@@ -474,10 +500,14 @@ async def fetch_campaigns(
                 for c in batch
             ]
             response_list = await gql_request(session, ops, headers)
+            if not isinstance(response_list, list):
+                response_list = [response_list]
             for response in response_list:
-                data = response.get("data", {}).get("user", {}).get("dropCampaign")
+                data = dig(response, "data", "user", "dropCampaign")
                 if data:
                     detailed_campaigns.append(data)
+                else:
+                    detail_errors.extend(gql_error_messages(response))
             processed_campaigns += len(batch)
             if progress_callback:
                 await progress_callback(
@@ -485,6 +515,12 @@ async def fetch_campaigns(
                     len(available_campaigns),
                     "Loading campaign details",
                 )
+
+    if available_campaigns and not detailed_campaigns:
+        reason = "; ".join(dict.fromkeys(detail_errors)) or "no campaign details in the responses"
+        raise web.HTTPBadGateway(
+            text=f"Twitch returned no details for {len(available_campaigns)} campaigns ({reason})."
+        )
 
     games = {}
     for campaign in detailed_campaigns:
