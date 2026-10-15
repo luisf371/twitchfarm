@@ -14,11 +14,11 @@ from yarl import URL
 
 from utils import Game, json_minify, isonow
 from exceptions import ExitRequest, ReloadRequest, MinerException, RequestException
-from constants import CALL, GQL_OPERATIONS, ONLINE_DELAY, URLType, GQLQuery
+from constants import CALL, GQL_QUERIES, ONLINE_DELAY, URLType, GQLQuery
 
 if TYPE_CHECKING:
     from twitch import Twitch
-    from constants import JsonType, GQLOperation
+    from constants import JsonType, GQLPersistedQuery
 
 
 logger = logging.getLogger("TwitchDrops")
@@ -119,7 +119,7 @@ class Stream:
             return self._stream_url
         # get the stream playback access token from GQL
         playback_token_response: JsonType = await self.channel._twitch.gql_request(
-            GQL_OPERATIONS["PlaybackAccessToken"].with_variables({"login": self.channel._login})
+            GQL_QUERIES["PlaybackAccessToken"].with_variables({"login": self.channel._login})
         )
         token_data: JsonType = playback_token_response["data"]["streamPlaybackAccessToken"]
         token_value = token_data["value"]
@@ -223,8 +223,8 @@ class Channel:
         return self.id
 
     @property
-    def stream_gql(self) -> GQLOperation:
-        return GQL_OPERATIONS["GetStreamInfo"].with_variables({"channel": self._login})
+    def stream_gql(self) -> GQLPersistedQuery:
+        return GQL_QUERIES["GetStreamInfo"].with_variables({"channel": self._login})
 
     @property
     def name(self) -> str:
@@ -355,7 +355,7 @@ class Channel:
         if not stream.drops_enabled:
             try:
                 available_drops_campaigns: JsonType = await self._twitch.gql_request(
-                    GQL_OPERATIONS["AvailableDrops"].with_variables({"channelID": str(self.id)})
+                    GQL_QUERIES["AvailableDrops"].with_variables({"channelID": str(self.id)})
                 )
             except MinerException:
                 logger.log(CALL, f"AvailableDrops GQL call failed for channel: {self._login}")
@@ -423,8 +423,8 @@ class Channel:
         if needs_display:
             self.display()
 
-    # NOTE: This is currently unused.
-    async def _send_watch_playlist(self) -> bool:
+    # async def _send_watch_playlist(self) -> bool:
+    async def send_watch(self) -> bool:
         """
         This performs a HEAD request on the stream's current playlist,
         to simulate watching the stream.
@@ -463,20 +463,21 @@ class Channel:
             if "error" in available_json:
                 logger.error(f"Send watch error: \"{available_json['error']}\"")
             return False
-        # the list contains ~10-13 chunks of the stream at 2s intervals,
-        # pick the last chunk URL available. Ensure it's not the end-of-stream tag,
-        # otherwise use the 2nd to last line.
-        chunks_list: list[str] = available_chunks.strip().split("\n")
-        selected_chunk: str = chunks_list[-1]
-        if selected_chunk == "#EXT-X-ENDLIST":
-            selected_chunk = chunks_list[-2]
-        stream_chunk_url: URLType = URLType(selected_chunk)
-        # sending a HEAD request is enough to advance the drops,
-        # without downloading the actual stream data
-        async with self._twitch.request("HEAD", stream_chunk_url) as head_response:
-            return head_response.status == 200
+        # the list contains ~15 chunks of the stream at ~2s intervals
+        chunks_list: list[URLType] = [
+            URLType(chunk)
+            for chunk in available_chunks.strip().split("\n")
+            if chunk.startswith("http")
+        ]
+        for stream_chunk_url in chunks_list:
+            # sending a HEAD request is enough to advance the drops,
+            # without downloading the actual stream data
+            async with self._twitch.request("HEAD", stream_chunk_url) as head_response:
+                if head_response.status != 200:
+                    return False
+        return True
 
-    async def send_watch(self) -> bool:
+    async def _send_watch_spade(self) -> bool:
         stream = self._stream
         if stream is None:
             return False

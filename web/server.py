@@ -36,7 +36,7 @@ sys.path.insert(0, str(BASE_DIR))
 from constants import (
     ClientType,
     COOKIES_PATH,
-    GQL_OPERATIONS,
+    GQL_QUERIES,
     LOG_PATH,
     MINER_APPLY_REQUIRED_PATH,
     MINER_CONTROL_PATH,
@@ -448,7 +448,7 @@ async def fetch_campaigns(
         headers = gql_headers(auth)
 
         campaigns_response = await gql_request(
-            session, GQL_OPERATIONS["Campaigns"], headers
+            session, GQL_QUERIES["Campaigns"], headers
         )
         available_list = (
             campaigns_response.get("data", {})
@@ -468,7 +468,7 @@ async def fetch_campaigns(
         processed_campaigns = 0
         for batch in chunk(available_campaigns, 20):
             ops = [
-                GQL_OPERATIONS["CampaignDetails"].with_variables(
+                GQL_QUERIES["CampaignDetails"].with_variables(
                     {"channelLogin": channel_login, "dropID": c["id"]}
                 )
                 for c in batch

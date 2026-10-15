@@ -47,7 +47,7 @@ from constants import (
     DUMP_PATH,
     COOKIES_PATH,
     MAX_CHANNELS,
-    GQL_OPERATIONS,
+    GQL_QUERIES,
     WATCH_INTERVAL,
     MINER_CONTROL_PATH,
     MINER_APPLY_REQUIRED_PATH,
@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from channel import Stream
     from settings import Settings
     from inventory import TimedDrop
-    from constants import ClientInfo, JsonType, GQLOperation
+    from constants import ClientInfo, JsonType, GQLPersistedQuery
 
 logger = logging.getLogger("TwitchDrops")
 gql_logger = logging.getLogger("TwitchDrops.gql")
@@ -907,9 +907,11 @@ class Twitch:
                     del new_watching
                 for channel in channels.values():
                     if self.can_watch(channel):
-                        if (active_drop := self.get_active_drop(channel)) is not None:
+                        if (
+                            (active_campaign := self.get_active_campaign(channel)) is not None
+                            and (active_drop := active_campaign.first_drop) is not None
+                        ):
                             active_drop.display(countdown=False, subone=True)
-                        del active_drop
                         break
                 self.change_state(State.CHANNEL_SWITCH)
                 del (no_acl, acl_channels, new_channels, to_add_topics, ordered_channels, watching_channel)
@@ -931,7 +933,7 @@ class Twitch:
                 if new_watching is not None:
                     self.watch(new_watching)
                     self._state_change.clear()
-                elif watching_channel is not None:
+                elif watching_channel is not None and self.can_watch(watching_channel):
                     self.gui.status.update(
                         _("status", "watching").format(channel=watching_channel.name)
                     )
@@ -1006,16 +1008,17 @@ class Twitch:
             if not channel.online:
                 self.stop_watching()
                 continue
-            succeeded: bool = await channel.send_watch()
             last_sent: float = time()
+            succeeded: bool = await channel.send_watch()
             if not succeeded:
                 logger.log(CALL, f"Watch requested failed for channel: {channel.name}")
-            await asyncio.sleep(20)
+            # wait ~15 seconds for a progress update
+            await asyncio.sleep(15 - min(time() - last_sent, 15))
             if self.gui.progress.minute_almost_done():
                 handled: bool = False
                 try:
                     context = await self.gql_request(
-                        GQL_OPERATIONS["CurrentDrop"].with_variables(
+                        GQL_QUERIES["CurrentDrop"].with_variables(
                             {"channelID": str(channel.id)}
                         )
                     )
@@ -1025,22 +1028,28 @@ class Twitch:
                 except GQLException:
                     drop_data = None
                 if drop_data is not None:
-                    drop = self._drops.get(drop_data["dropID"])
-                    if drop is not None and drop.can_earn(channel):
-                        drop.update_minutes(drop_data["currentMinutesWatched"])
-                        drop_text = (
-                            f"{drop.name} ({drop.campaign.game}, "
-                            f"{drop.current_minutes}/{drop.required_minutes})"
+                    gql_drop: "TimedDrop" | None = self._drops.get(drop_data["dropID"])
+                    if gql_drop is not None and gql_drop.can_earn(channel):
+                        gql_drop.update_minutes(drop_data["currentMinutesWatched"])
+                        drop_text: str = (
+                            f"{gql_drop.name} ({gql_drop.campaign.game}, "
+                            f"{gql_drop.current_minutes}/{gql_drop.required_minutes})"
                         )
                         logger.log(CALL, f"Drop progress from GQL: {drop_text}")
                         handled = True
+                # If GQL fails, figure out which campaign we're most likely mining
+                # right now, and then bump up the minutes on its drops
                 if not handled:
-                    if (drop := self.get_active_drop(channel)) is not None:
-                        drop.bump_minutes()
-                        drop_text = (
-                            f"{drop.name} ({drop.campaign.game}, "
-                            f"{drop.current_minutes}/{drop.required_minutes})"
-                        )
+                    if (active_campaign := self.get_active_campaign(channel)) is not None:
+                        active_campaign.bump_minutes(channel)
+                        # NOTE: This usually gets overwritten below
+                        drop_text = f"Unknown drop ({active_campaign.game})"
+                        if (active_drop := active_campaign.first_drop) is not None:
+                            active_drop.display()
+                            drop_text = (
+                                f"{active_drop.name} ({active_drop.campaign.game}, "
+                                f"{active_drop.current_minutes}/{active_drop.required_minutes})"
+                            )
                         logger.log(CALL, f"Drop progress from active search: {drop_text}")
                         handled = True
                     else:
@@ -1118,7 +1127,10 @@ class Twitch:
             self.print(status_text)
             self.gui.status.update(status_text)
         try:
-            update_current_drop(self.get_active_drop(channel), channel)
+            active_campaign = self.get_active_campaign(channel)
+            update_current_drop(
+                active_campaign.first_drop if active_campaign is not None else None, channel
+            )
         except Exception:
             logger.exception("Failed to update current drop tracker")
 
@@ -1194,7 +1206,7 @@ class Twitch:
             if watching_channel is not None:
                 for attempt in range(8):
                     context = await self.gql_request(
-                        GQL_OPERATIONS["CurrentDrop"].with_variables(
+                        GQL_QUERIES["CurrentDrop"].with_variables(
                             {"channelID": str(watching_channel.id)}
                         )
                     )
@@ -1232,7 +1244,7 @@ class Twitch:
             ):
                 self.change_state(State.INVENTORY_FETCH)
                 await self.gql_request(
-                    GQL_OPERATIONS["NotificationsDelete"].with_variables(
+                    GQL_QUERIES["NotificationsDelete"].with_variables(
                         {"input": {"id": data["id"]}}
                     )
                 )
@@ -1278,7 +1290,10 @@ class Twitch:
                 aiohttp.ClientConnectionError, asyncio.TimeoutError, aiohttp.ClientPayloadError
             ):
                 if backoff.steps > 1:
-                    self.print(_("error", "no_connection").format(seconds=round(delay)))
+                    # just so that quick retries that sometimes happen, aren't shown
+                    self.print(
+                        _("error", "no_connection").format(seconds=round(delay), url=str(url))
+                    )
             finally:
                 if response is not None:
                     response.release()
@@ -1286,15 +1301,15 @@ class Twitch:
                 await asyncio.wait_for(self.gui.wait_until_closed(), timeout=delay)
 
     @overload
-    async def gql_request(self, ops: "GQLOperation") -> "JsonType":
+    async def gql_request(self, ops: "GQLPersistedQuery") -> "JsonType":
         ...
 
     @overload
-    async def gql_request(self, ops: list["GQLOperation"]) -> list["JsonType"]:
+    async def gql_request(self, ops: list["GQLPersistedQuery"]) -> list["JsonType"]:
         ...
 
     async def gql_request(
-        self, ops: "GQLOperation" | list["GQLOperation"]
+        self, ops: "GQLPersistedQuery" | list["GQLPersistedQuery"]
     ) -> "JsonType" | list["JsonType"]:
         gql_logger.debug(f"GQL Request: {ops}")
         backoff = ExponentialBackoff(maximum=60)
@@ -1346,6 +1361,7 @@ class Twitch:
                             elif (
                                 error_dict["message"] in (
                                     "service timeout",
+                                    "request cancelled",
                                     "service unavailable",
                                     "context deadline exceeded",
                                 )
@@ -1446,7 +1462,7 @@ class Twitch:
         auth_state = await self.get_auth()
         response_list: list["JsonType"] = await self.gql_request(
             [
-                GQL_OPERATIONS["CampaignDetails"].with_variables(
+                GQL_QUERIES["CampaignDetails"].with_variables(
                     {"channelLogin": str(auth_state.user_id), "dropID": cid}
                 )
                 for cid in campaign_ids
@@ -1461,14 +1477,14 @@ class Twitch:
     async def fetch_inventory(self) -> None:
         status_update = self.gui.status.update
         status_update(_("gui", "status", "fetching_inventory"))
-        response = await self.gql_request(GQL_OPERATIONS["Inventory"])
+        response = await self.gql_request(GQL_QUERIES["Inventory"])
         inventory: "JsonType" = response["data"]["currentUser"]["inventory"]
         ongoing_campaigns: list["JsonType"] = inventory["dropCampaignsInProgress"] or []
         claimed_benefits: dict[str, datetime] = {
             b["id"]: timestamp(b["lastAwardedAt"]) for b in inventory["gameEventDrops"]
         }
         inventory_data: dict[str, "JsonType"] = {c["id"]: c for c in ongoing_campaigns}
-        response = await self.gql_request(GQL_OPERATIONS["Campaigns"])
+        response = await self.gql_request(GQL_QUERIES["Campaigns"])
         available_list: list["JsonType"] = response["data"]["currentUser"]["dropCampaigns"] or []
         applicable_statuses = ("ACTIVE", "UPCOMING")
         available_campaigns: dict[str, "JsonType"] = {
@@ -1511,7 +1527,7 @@ class Twitch:
                             drop_data["self"]["dropInstanceID"] = "..."
                 json.dump(dump_data, file, indent=4, sort_keys=True)
                 file.write("\n\n")
-                json.dump(claimed_benefits, file, indent=4, sort_keys=True, default=str)
+                json.dump(inventory["gameEventDrops"], file, indent=4, sort_keys=True, default=str)
 
         campaigns: list[DropsCampaign] = [
             DropsCampaign(self, campaign_data, claimed_benefits)
@@ -1561,26 +1577,20 @@ class Twitch:
             self._mnt_task.cancel()
         self._mnt_task = asyncio.create_task(self._maintenance_task())
 
-    def get_active_drop(self, channel: Channel | None = None) -> "TimedDrop" | None:
+    def get_active_campaign(self, channel: Channel | None = None) -> "DropsCampaign" | None:
         if not self.wanted_games:
             return None
         watching_channel = self.watching_channel.get_with_default(channel)
         if watching_channel is None:
+            # if we aren't watching anything, we can't earn any drops
             return None
-        watching_game: "Game" | None = watching_channel.game
-        if watching_game is None:
-            return None
-        drops: list["TimedDrop"] = []
+        campaigns: list["DropsCampaign"] = []
         for campaign in self.inventory:
-            if (
-                campaign.game == watching_game
-                or campaign.has_badge_or_emote
-                and campaign.can_earn(watching_channel)
-            ):
-                drops.extend(drop for drop in campaign.drops if drop.can_earn(watching_channel))
-        if drops:
-            drops.sort(key=lambda d: d.remaining_minutes)
-            return drops[0]
+            if campaign.can_earn(watching_channel):
+                campaigns.append(campaign)
+        if campaigns:
+            campaigns.sort(key=lambda c: c.remaining_minutes)
+            return campaigns[0]
         return None
 
     async def get_live_streams(
@@ -1591,7 +1601,7 @@ class Twitch:
             filters.append("DROPS_ENABLED")
         try:
             response = await self.gql_request(
-                GQL_OPERATIONS["GameDirectory"].with_variables({
+                GQL_QUERIES["GameDirectory"].with_variables({
                     "limit": limit,
                     "slug": game.slug,
                     "options": {
@@ -1614,7 +1624,7 @@ class Twitch:
 
     async def bulk_check_online(self, channels: abc.Iterable[Channel]):
         acl_streams_map: dict[int, "JsonType"] = {}
-        stream_gql_ops: list["GQLOperation"] = [channel.stream_gql for channel in channels]
+        stream_gql_ops: list["GQLPersistedQuery"] = [channel.stream_gql for channel in channels]
         if not stream_gql_ops:
             return
         stream_gql_tasks: list[asyncio.Task[list["JsonType"]]] = [
@@ -1633,8 +1643,8 @@ class Twitch:
                 task.cancel()
             raise
 #        acl_available_drops_map: dict[int, list["JsonType"]] = {}
-#        available_gql_ops: list["GQLOperation"] = [
-#            GQL_OPERATIONS["AvailableDrops"].with_variables({"channelID": str(channel_id)})
+#        available_gql_ops: list["GQLPersistedQuery"] = [
+#            GQL_QUERIES["AvailableDrops"].with_variables({"channelID": str(channel_id)})
 #            for channel_id, channel_data in acl_streams_map.items()
 #            if channel_data["stream"] is not None
 #        ]
