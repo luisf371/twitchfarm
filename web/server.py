@@ -379,6 +379,24 @@ def dig(data: Any, *keys: str) -> Any:
     return data
 
 
+def describe_missing(response: Any, *keys: str) -> str:
+    """Say where a nested response path first breaks: missing, null or not an object."""
+    if not isinstance(response, dict):
+        return f"response is {type(response).__name__}, not an object"
+    node: Any = response
+    path: list[str] = []
+    for key in keys:
+        path.append(key)
+        if not isinstance(node, dict):
+            return f"{'.'.join(path[:-1])} is not an object"
+        if key not in node:
+            return f"{'.'.join(path)} is missing"
+        node = node[key]
+        if node is None:
+            return f"{'.'.join(path)} is null"
+    return "empty"
+
+
 def gql_error_messages(response: Any) -> list[str]:
     """Twitch's own error text from a GQL response, if it carried any."""
     if not isinstance(response, dict):
@@ -488,33 +506,45 @@ async def fetch_campaigns(
         if progress_callback:
             await progress_callback(0, len(available_campaigns), "Loading campaign details")
 
+        async def load_details(channel_login: str) -> tuple[list[dict[str, Any]], list[str]]:
+            found: list[dict[str, Any]] = []
+            problems: list[str] = []
+            processed = 0
+            for batch in chunk(available_campaigns, 20):
+                ops = [
+                    GQL_QUERIES["CampaignDetails"].with_variables(
+                        {"channelLogin": channel_login, "dropID": c["id"]}
+                    )
+                    for c in batch
+                ]
+                response_list = await gql_request(session, ops, headers)
+                if not isinstance(response_list, list):
+                    response_list = [response_list]
+                for response in response_list:
+                    data = dig(response, "data", "user", "dropCampaign")
+                    if data:
+                        found.append(data)
+                    else:
+                        problems.extend(
+                            gql_error_messages(response)
+                            or [describe_missing(response, "data", "user", "dropCampaign")]
+                        )
+                processed += len(batch)
+                if progress_callback:
+                    await progress_callback(
+                        processed, len(available_campaigns), "Loading campaign details"
+                    )
+            return found, problems
+
         detailed_campaigns: list[dict[str, Any]] = []
         detail_errors: list[str] = []
-        channel_login = auth.login or auth.user_id
-        processed_campaigns = 0
-        for batch in chunk(available_campaigns, 20):
-            ops = [
-                GQL_QUERIES["CampaignDetails"].with_variables(
-                    {"channelLogin": channel_login, "dropID": c["id"]}
-                )
-                for c in batch
-            ]
-            response_list = await gql_request(session, ops, headers)
-            if not isinstance(response_list, list):
-                response_list = [response_list]
-            for response in response_list:
-                data = dig(response, "data", "user", "dropCampaign")
-                if data:
-                    detailed_campaigns.append(data)
-                else:
-                    detail_errors.extend(gql_error_messages(response))
-            processed_campaigns += len(batch)
-            if progress_callback:
-                await progress_callback(
-                    processed_campaigns,
-                    len(available_campaigns),
-                    "Loading campaign details",
-                )
+        # The miner passes the numeric user id as channelLogin; the login name is the fallback.
+        channel_logins = [v for v in dict.fromkeys((auth.user_id, auth.login)) if v]
+        for channel_login in channel_logins or [auth.user_id]:
+            detailed_campaigns, problems = await load_details(channel_login)
+            detail_errors.extend(problems)
+            if detailed_campaigns or not available_campaigns:
+                break
 
     if available_campaigns and not detailed_campaigns:
         reason = "; ".join(dict.fromkeys(detail_errors)) or "no campaign details in the responses"
