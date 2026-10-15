@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from translate import _
 from channel import Channel
-from drop_tracker import record_claimed_drop
+from drop_tracker import record_claimed_drop, update_current_drop
 from exceptions import GQLException
 from constants import GQL_QUERIES, MAX_EXTRA_MINUTES, URLType, State
 from utils import timestamp, Game
@@ -457,11 +457,20 @@ class DropsCampaign:
         )
         return drops[0] if drops else None
 
+    def _track_current_drop(self, drop: TimedDrop) -> None:
+        # feeds the WebGUI drop tracker; one write per campaign update
+        try:
+            channel = self._twitch.watching_channel.get_with_default(None)
+            update_current_drop(drop, channel)
+        except Exception:
+            logger.exception("Failed to update current drop tracker")
+
     def _update_real_minutes(self, delta: int) -> None:
         for drop in self.drops:
             drop._update_real_minutes(delta)
         if (first_drop := self.first_drop) is not None:
             first_drop.display()
+            self._track_current_drop(first_drop)
 
     def preconditions_chain(self) -> set[str]:
         return set(
@@ -526,3 +535,4 @@ class DropsCampaign:
             self._twitch.change_state(State.CHANNEL_SWITCH)
         if (first_drop := self.first_drop) is not None:
             first_drop.display()
+            self._track_current_drop(first_drop)

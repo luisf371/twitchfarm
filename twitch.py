@@ -1127,7 +1127,10 @@ class Twitch:
             self.print(status_text)
             self.gui.status.update(status_text)
         try:
-            update_current_drop(self.get_active_drop(channel), channel)
+            active_campaign = self.get_active_campaign(channel)
+            update_current_drop(
+                active_campaign.first_drop if active_campaign is not None else None, channel
+            )
         except Exception:
             logger.exception("Failed to update current drop tracker")
 
@@ -1588,28 +1591,6 @@ class Twitch:
         if campaigns:
             campaigns.sort(key=lambda c: c.remaining_minutes)
             return campaigns[0]
-        return None
-
-    def get_active_drop(self, channel: Channel | None = None) -> "TimedDrop" | None:
-        if not self.wanted_games:
-            return None
-        watching_channel = self.watching_channel.get_with_default(channel)
-        if watching_channel is None:
-            return None
-        watching_game: "Game" | None = watching_channel.game
-        if watching_game is None:
-            return None
-        drops: list["TimedDrop"] = []
-        for campaign in self.inventory:
-            if (
-                campaign.game == watching_game
-                or campaign.has_badge_or_emote
-                and campaign.can_earn(watching_channel)
-            ):
-                drops.extend(drop for drop in campaign.drops if drop.can_earn(watching_channel))
-        if drops:
-            drops.sort(key=lambda d: d.remaining_minutes)
-            return drops[0]
         return None
 
     async def get_live_streams(
