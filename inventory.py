@@ -13,7 +13,7 @@ from translate import _
 from channel import Channel
 from drop_tracker import record_claimed_drop, update_current_drop
 from exceptions import GQLException
-from constants import GQL_OPERATIONS, URLType
+from constants import GQL_QUERIES, URLType
 from utils import timestamp, invalidate_cache, Game
 
 if TYPE_CHECKING:
@@ -201,7 +201,7 @@ class BaseDrop:
             return False
         try:
             response = await self._twitch.gql_request(
-                GQL_OPERATIONS["ClaimDrop"].with_variables(
+                GQL_QUERIES["ClaimDrop"].with_variables(
                     {"input": {"dropInstanceID": self.claim_id}}
                 )
             )
