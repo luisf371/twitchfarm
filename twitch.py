@@ -931,7 +931,7 @@ class Twitch:
                 if new_watching is not None:
                     self.watch(new_watching)
                     self._state_change.clear()
-                elif watching_channel is not None:
+                elif watching_channel is not None and self.can_watch(watching_channel):
                     self.gui.status.update(
                         _("status", "watching").format(channel=watching_channel.name)
                     )
@@ -1279,7 +1279,10 @@ class Twitch:
                 aiohttp.ClientConnectionError, asyncio.TimeoutError, aiohttp.ClientPayloadError
             ):
                 if backoff.steps > 1:
-                    self.print(_("error", "no_connection").format(seconds=round(delay)))
+                    # just so that quick retries that sometimes happen, aren't shown
+                    self.print(
+                        _("error", "no_connection").format(seconds=round(delay), url=str(url))
+                    )
             finally:
                 if response is not None:
                     response.release()
@@ -1513,7 +1516,7 @@ class Twitch:
                             drop_data["self"]["dropInstanceID"] = "..."
                 json.dump(dump_data, file, indent=4, sort_keys=True)
                 file.write("\n\n")
-                json.dump(claimed_benefits, file, indent=4, sort_keys=True, default=str)
+                json.dump(inventory["gameEventDrops"], file, indent=4, sort_keys=True, default=str)
 
         campaigns: list[DropsCampaign] = [
             DropsCampaign(self, campaign_data, claimed_benefits)
