@@ -33,7 +33,8 @@ The default `docker-compose.yml` remains the single-instance deployment path. Fo
 - Per-instance account/runtime files are stored under `state/<instance>/`.
 - Shared derived image cache files are stored under `shared-cache/`.
 - New instances do not copy root-level `settings.json` or `cookies.jar`; complete login separately for each instance.
-- The WebGUI port range is configured near the top of `management.sh` with `PORT_RANGE_START` and `PORT_RANGE_SIZE`.
+- The WebGUI port range is configured near the top of `management.sh` with `PORT_RANGE_START` and `PORT_RANGE_SIZE`. It starts at 8049 so it never takes the single-instance port 8048.
+- Instance names must be lowercase letters, numbers, `_` or `-` (a Docker Compose project name rule). The manager needs bash 4+, and on Linux each `state/<instance>` folder must be writable by the container user (uid 1000); `Doctor` checks this.
 - Multi-instance compose uses `docker-compose-multi.yml` and exports `TWITCH_MINER_STATE_DIR=/state` plus `TWITCH_MINER_CACHE_DIR=/cache` inside each container.
 
 ### Notes:

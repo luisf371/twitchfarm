@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 
-PORT_RANGE_START=8048
+if (( BASH_VERSINFO[0] < 4 )); then
+    printf "management.sh needs bash 4 or newer (macOS ships 3.2: brew install bash).\n" >&2
+    exit 1
+fi
+
+# 8048 is the single-instance docker-compose.yml port, so the range starts after it
+PORT_RANGE_START=8049
 PORT_RANGE_SIZE=10
 DEFAULT_TZ="America/New_York"
 
@@ -10,13 +16,14 @@ cd "$SCRIPT_DIR" || exit 1
 STATE_ROOT="./state"
 SHARED_CACHE="./shared-cache"
 COMPOSE_FILE="./docker-compose-multi.yml"
-INSTANCE_RE='^[a-zA-Z0-9_-]+$'
+# Docker Compose project names must be lowercase and start with a letter or digit
+INSTANCE_RE='^[a-z0-9][a-z0-9_-]*$'
 
 mkdir -p "$STATE_ROOT" "$SHARED_CACHE"
 
 pause() {
     printf "\nPress Enter to continue..."
-    read -r _
+    read -r _ || exit 0
 }
 
 print_command() {
@@ -48,7 +55,7 @@ valid_instance_name() {
 read_env_value() {
     local key="$1"
     local env_file="$2"
-    grep -E "^${key}=" "$env_file" | tail -n 1 | cut -d= -f2-
+    grep -E "^${key}=" "$env_file" | tail -n 1 | cut -d= -f2- | tr -d '\r'
 }
 
 load_instance_env() {
@@ -95,6 +102,16 @@ instance_dirs() {
         [[ -d "$dir" ]] || continue
         basename "$dir"
     done
+}
+
+container_can_write() {
+    # Linux bind mounts keep host ownership and the container runs as uid 1000.
+    # Docker Desktop (macOS/Windows) maps ownership, so only Linux is checked.
+    [[ "$(uname -s)" == "Linux" ]] || return 0
+    local dir="$1" owner mode
+    owner="$(stat -c %u "$dir" 2>/dev/null)" || return 0
+    mode="$(stat -c %a "$dir")"
+    [[ "$owner" == "1000" ]] || (( 8#$mode & 2 ))
 }
 
 port_bound() {
@@ -196,7 +213,8 @@ run_for_selected_instances() {
         while IFS= read -r instance; do
             [[ -n "$instance" ]] || continue
             printf "\n%s %s...\n" "$action_label" "$instance"
-            compose_for "$instance" "$@" || failed=1
+            # compose must not read the instance list this loop is reading
+            compose_for "$instance" "$@" </dev/null || failed=1
         done < <(instance_dirs | sort)
         return "$failed"
     fi
@@ -223,7 +241,7 @@ create_instance() {
     printf "Instance name: "
     read -r instance
     if ! valid_instance_name "$instance"; then
-        printf "Use only letters, numbers, underscores, and hyphens.\n"
+        printf "Use only lowercase letters, numbers, underscores, and hyphens, starting with a letter or number.\n"
         return 1
     fi
     if [[ -e "$STATE_ROOT/$instance" ]]; then
@@ -243,6 +261,9 @@ create_instance() {
         printf "TZ=%s\n" "$DEFAULT_TZ"
     } > "$env_file"
     printf "Created %s on http://localhost:%s\n" "$instance" "$port"
+    container_can_write "$STATE_ROOT/$instance" || printf \
+        "Warning: the container user (uid 1000) cannot write %s. Fix: sudo chown -R 1000:1000 %s %s\n" \
+        "$STATE_ROOT/$instance" "$STATE_ROOT/$instance" "$SHARED_CACHE"
     printf "No settings.json or cookies.jar were copied; first login will create account state for this instance.\n"
 }
 
@@ -270,7 +291,11 @@ view_logs() {
     local instance
     select_instance || return 1
     instance="$SELECTED_INSTANCE"
+    printf "Press Ctrl+C to return to the menu.\n"
+    # Ctrl+C stops compose (children get the default handler) but not this script
+    trap ':' INT
     compose_for "$instance" logs -f
+    trap - INT
 }
 
 container_status() {
@@ -304,10 +329,10 @@ remove_instance() {
     local instance answer
     select_instance || return 1
     instance="$SELECTED_INSTANCE"
-    compose_for "$instance" down
     printf "Delete %s/%s? Type DELETE to confirm: " "$STATE_ROOT" "$instance"
     read -r answer
     if [[ "$answer" == "DELETE" ]]; then
+        compose_for "$instance" down
         rm -rf -- "$STATE_ROOT/$instance"
         printf "Removed %s. Shared cache was left intact.\n" "$instance"
     else
@@ -322,9 +347,19 @@ doctor() {
 
     [[ -f "$COMPOSE_FILE" ]] || { printf "Missing %s\n" "$COMPOSE_FILE"; failed=1; }
     [[ -d "$SHARED_CACHE" ]] || { printf "Missing %s\n" "$SHARED_CACHE"; failed=1; }
+    container_can_write "$SHARED_CACHE" || {
+        printf "%s is not writable by the container user (uid 1000). Fix: sudo chown -R 1000:1000 %s\n" \
+            "$SHARED_CACHE" "$SHARED_CACHE"
+        failed=1
+    }
 
     while IFS= read -r instance; do
         valid_instance_name "$instance" || { printf "Invalid instance folder: %s\n" "$instance"; failed=1; }
+        container_can_write "$STATE_ROOT/$instance" || {
+            printf "%s is not writable by the container user (uid 1000). Fix: sudo chown -R 1000:1000 %s\n" \
+                "$STATE_ROOT/$instance" "$STATE_ROOT/$instance"
+            failed=1
+        }
         env_file="$(env_file_for "$instance")"
         if [[ ! -f "$env_file" ]]; then
             printf "Missing %s\n" "$env_file"
@@ -376,7 +411,7 @@ Multi-instance manager
 0) Exit
 MENU
         printf "Choice: "
-        read -r choice
+        read -r choice || { printf "\n"; exit 0; }
         case "$choice" in
             1) list_instances; pause ;;
             2) create_instance; pause ;;
