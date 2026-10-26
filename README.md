@@ -21,7 +21,7 @@ Every several seconds, the application pretends to watch a particular stream by 
 
 This fork runs **headless** (no desktop GUI) and is driven from the console and an optional Web GUI.
 
-- Run the miner from source with `python main.py --cli -vv` (requires Python 3.10+). On first run, with no saved session, it prints a Twitch device-activation URL and code to the console - open the URL, enter the code, and the login session is saved to `cookies.jar` for subsequent runs.
+- Run the miner from source with `python main.py --cli -vv` (requires Python 3.10+). On first run, with no saved session, it logs a Twitch login URL and waits. Open the URL in any browser and log in; Twitch then sends you to `https://www.twitch.tv/#access_token=...`. Paste that full URL into the WebGUI Dashboard login form, or save it to `login_token.txt` in the state directory (for example `echo 'URL' > login_token.txt`). The miner picks it up within a few seconds, deletes the file, and saves the login session to `cookies.jar` for subsequent runs. Twitch no longer accepts the old device-activation code login for this client.
 - Once logged in, it fetches all available campaigns/games and starts mining automatically. Manage the Priority List, Exclude List, Priority Mode, "mine all" and badge/emote options through the bundled Web GUI (`python web/server.py`, served on port `8080`) or by editing `settings.json` / `miner_overrides.json`.
 - Use `--all` to mine campaigns even when the managed account isn't linked to them, and `--enable-badges-emotes` to include badge/emote reward campaigns.
 - For more games, link your Twitch account to game accounts on the [campaigns page](https://www.twitch.tv/drops/campaigns).

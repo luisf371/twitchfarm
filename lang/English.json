@@ -11,11 +11,11 @@
     },
     "login": {
         "unexpected_content": "Unexpected content type returned, usually due to being redirected. Do you need to login for internet access?",
-        "chrome": {
-            "startup": "Opening Chrome...",
+        "browser": {
+            "startup": "Opening the browser...",
             "login_to_complete": "Complete the login procedure manually by pressing the Login button again.",
             "no_token": "No authorization token could be found.",
-            "closed_window": "The Chrome window was closed before the login procedure could be completed."
+            "closed_window": "The browser window was closed before the login procedure could be completed."
         },
         "error_code": "Login error code: {error_code}",
         "incorrect_login_pass": "Incorrect username or password.",

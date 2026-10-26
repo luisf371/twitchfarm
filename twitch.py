@@ -36,6 +36,8 @@ from utils import (
     timestamp,
     create_nonce,
     task_wrapper,
+    implicit_login_url,
+    extract_access_token,
     RateLimiter,
     AwaitableValue,
     ExponentialBackoff,
@@ -47,6 +49,7 @@ from constants import (
     DUMP_PATH,
     COOKIES_PATH,
     MAX_CHANNELS,
+    LOGIN_TOKEN_PATH,
     GQL_QUERIES,
     WATCH_INTERVAL,
     MINER_CONTROL_PATH,
@@ -102,12 +105,8 @@ class _NullStatus:
         return _NullSink()
 
 class _NullLoginForm:
-    async def ask_enter_code(self, verification_uri: URL, user_code: str) -> None:
-        # Print instructions for device login in CLI/headless
-        logger.info("Authorize device: %s (code: %s)", str(verification_uri), user_code)
-
     async def ask_login(self) -> NoReturn:
-        # GUI-only flow; in headless we should not hit this (we use device login)
+        # GUI-only flow; in headless we should not hit this (we use the pasted URL login)
         raise LoginException("Username/password login is not supported in headless mode.")
 
     def update(self, text: Any = "", *_a: Any) -> None:
@@ -330,63 +329,40 @@ class _AuthState:
         )
         self._logged_in.clear()
 
-    async def _oauth_login(self) -> str:
-        login_form: Any = self._twitch.gui.login
+    async def _browser_login(self) -> str:
+        # Upstream drives a zendriver browser through this implicit grant flow.
+        # Headless, the user logs in with their own browser and pastes the redirect
+        # URL into the WebGUI, which writes it to LOGIN_TOKEN_PATH.
+        gui_print = self._twitch.gui.print
         client_info: "ClientInfo" = self._twitch._client_type
-        headers = {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "Accept-Language": "en-US",
-            "Cache-Control": "no-cache",
-            "Client-Id": client_info.CLIENT_ID,
-            "Host": "id.twitch.tv",
-            "Origin": str(client_info.CLIENT_URL),
-            "Pragma": "no-cache",
-            "Referer": str(client_info.CLIENT_URL),
-            "User-Agent": client_info.USER_AGENT,
-            "X-Device-Id": self.device_id,
-        }
-        payload = {
-            "client_id": client_info.CLIENT_ID,
-            "scopes": "",
-        }
+
+        if client_info.CLIENT_ID != ClientType.ANDROID_APP.CLIENT_ID:
+            # NOTE: The ANDROID_APP client uses "https://www.twitch.tv/" exactly
+            # as the redirect URL (including the trailing slash).
+            # Other clients may use different redirect URLs instead,
+            # but this would have to be tested first. This below is a reminder to do that first.
+            raise RuntimeError("Browser login has only been tested for the ANDROID_APP client")
+
+        logger.info(
+            "Login required. Open %s in a browser and log in, then paste the URL you end up on "
+            "(https://www.twitch.tv/#access_token=...) into the WebGUI login form, "
+            "or save it to %s",
+            implicit_login_url(client_info.CLIENT_ID),
+            LOGIN_TOKEN_PATH,
+        )
+        claimed = LOGIN_TOKEN_PATH.with_suffix(".claimed")
         while True:
             try:
-                now = datetime.now(timezone.utc)
-                async with self._twitch.request(
-                    "POST", "https://id.twitch.tv/oauth2/device", headers=headers, data=payload
-                ) as response:
-                    response_json: "JsonType" = await response.json()
-                    device_code: str = response_json["device_code"]
-                    user_code: str = response_json["user_code"]
-                    interval: int = response_json["interval"]
-                    verification_uri: URL = URL(response_json["verification_uri"])
-                    expires_at = now + timedelta(seconds=response_json["expires_in"])
-
-                # show CLI/GUI prompt
-                await login_form.ask_enter_code(verification_uri, user_code)
-
-                payload = {
-                    "client_id": self._twitch._client_type.CLIENT_ID,
-                    "device_code": device_code,
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                }
-                while True:
-                    await asyncio.sleep(interval)
-                    async with self._twitch.request(
-                        "POST",
-                        "https://id.twitch.tv/oauth2/token",
-                        headers=headers,
-                        data=payload,
-                        invalidate_after=expires_at,
-                    ) as response:
-                        if response.status != 200:
-                            continue
-                        response_json = await response.json()
-                        self.access_token = cast(str, response_json["access_token"])
-                        return self.access_token
-            except RequestInvalid:
+                # claim the file first, so a newer paste landing mid-read isn't deleted
+                LOGIN_TOKEN_PATH.replace(claimed)
+            except FileNotFoundError:
+                await self._twitch.gui.coro_unless_closed(asyncio.sleep(2))
                 continue
+            pasted = claimed.read_text(encoding="utf8")
+            claimed.unlink(missing_ok=True)
+            if (token := extract_access_token(pasted)) is not None:
+                return token
+            gui_print(_("login", "browser", "no_token"))
 
     async def _login(self) -> str:
         # GUI username/password flow — unused in headless; kept for completeness
@@ -518,12 +494,12 @@ class _AuthState:
             await self._validate()
 
     async def _validate(self):
+        client_info: "ClientInfo" = self._twitch._client_type
         if not hasattr(self, "session_id"):
             self.session_id = create_nonce(CHARS_HEX_LOWER, 16)
         if not self._hasattrs("device_id", "access_token", "user_id"):
             session = await self._twitch.get_session()
             jar = cast(aiohttp.CookieJar, session.cookie_jar)
-            client_info: "ClientInfo" = self._twitch._client_type
         if not self._hasattrs("device_id"):
             async with self._twitch.request(
                 "GET", client_info.CLIENT_URL, headers=self.headers()
@@ -540,7 +516,7 @@ class _AuthState:
                 for invalid_token_attempt in range(2):
                     cookie = jar.filter_cookies(client_info.CLIENT_URL)
                     if "auth-token" not in cookie:
-                        self.access_token = await self._oauth_login()
+                        self.access_token = await self._browser_login()
                         cookie["auth-token"] = self.access_token
                     elif not hasattr(self, "access_token"):
                         logger.info("Restoring session from cookie")

@@ -271,6 +271,29 @@ h3 {
   border-color: currentColor;
 }
 
+.login-paste {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px 10px;
+  max-width: 560px;
+  margin-top: 12px;
+}
+
+.login-paste[hidden] {
+  display: none;
+}
+
+.login-paste .refresh-meta {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 520px) {
+  .login-paste {
+    grid-template-columns: 1fr;
+  }
+}
+
 .channel-link {
   color: var(--accent);
   font-weight: 700;

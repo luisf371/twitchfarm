@@ -109,6 +109,29 @@ def create_nonce(chars: str, length: int) -> str:
     return ''.join(random.choices(chars, k=length))
 
 
+def implicit_login_url(client_id: str) -> str:
+    # Twitch login page that finishes with the implicit grant flow, redirecting to
+    # "https://www.twitch.tv/#access_token=..." (same URL upstream opens in zendriver)
+    return (
+        f"https://www.twitch.tv/login?client_id={client_id}&"
+        f"redirect_params=client_id%3D{client_id}%26"
+        "redirect_uri%3Dhttps%253A%252F%252Fwww.twitch.tv%252F%26response_type%3Dtoken"
+    )
+
+
+def extract_access_token(text: str) -> str | None:
+    """
+    Returns the access token from a pasted implicit grant redirect URL,
+    or the text itself if it already looks like a bare token.
+    """
+    text = text.strip()
+    if match := re.search(r"access_token=(\w+)", text, re.I):
+        return match.group(1)
+    if re.fullmatch(r"[a-z0-9]{20,64}", text, re.I):
+        return text
+    return None
+
+
 def deduplicate(iterable: abc.Iterable[_T]) -> list[_T]:
     return list(OrderedDict.fromkeys(iterable).keys())
 

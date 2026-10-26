@@ -113,6 +113,10 @@ const elements = {
   claimList: document.getElementById("claimList"),
   authStatus: document.getElementById("authStatus"),
   authLink: document.getElementById("authLink"),
+  loginForm: document.getElementById("loginForm"),
+  loginUrl: document.getElementById("loginUrl"),
+  loginSubmitBtn: document.getElementById("loginSubmitBtn"),
+  loginMeta: document.getElementById("loginMeta"),
   gameSearch: document.getElementById("gameSearch"),
   clearStaleBtn: document.getElementById("clearStaleBtn"),
   priorityModeTooltip: document.getElementById("priorityModeTooltip"),
@@ -1746,6 +1750,7 @@ function stopLogUpdates() {
 }
 
 function renderAuth(data) {
+  elements.loginForm.hidden = Boolean(data.authenticated);
   if (data.authenticated) {
     const login = data.login || data.user_id || "Twitch user";
     elements.authStatus.textContent = `Logged in as ${login}`;
@@ -1757,6 +1762,32 @@ function renderAuth(data) {
   elements.authStatus.textContent = data.message || "No saved miner login";
   elements.authLink.textContent = "Login";
   elements.authLink.href = data.login_url || "https://www.twitch.tv/login";
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  elements.loginSubmitBtn.disabled = true;
+  elements.loginMeta.textContent = "Checking token...";
+  try {
+    const result = await fetchJson("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: elements.loginUrl.value }),
+    });
+    elements.loginUrl.value = "";
+    elements.loginMeta.textContent = `Token accepted for ${result.login || "your account"}. Waiting for the miner...`;
+    // ponytail: fixed 2-minute poll; the miner picks the file up within a few seconds
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      await loadAuth();
+      if (elements.loginForm.hidden) return;
+    }
+    elements.loginMeta.textContent = "The miner has not logged in yet. Check the Console tab.";
+  } catch (error) {
+    elements.loginMeta.textContent = error.message;
+  } finally {
+    elements.loginSubmitBtn.disabled = false;
+  }
 }
 
 async function loadAuth() {
@@ -1867,6 +1898,7 @@ function attachHandlers() {
   });
 
   elements.refreshLogsBtn.addEventListener("click", loadLogs);
+  elements.loginForm.addEventListener("submit", submitLogin);
   window.addEventListener("wheel", handleDragWheel, { passive: true });
   window.addEventListener("keydown", handleDragKeydown);
 

@@ -1,4 +1,6 @@
 cookies.jar
+login_token.txt
+login_token.claimed
 # Logs
 logs
 *.log

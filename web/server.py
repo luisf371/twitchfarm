@@ -38,6 +38,7 @@ from constants import (
     COOKIES_PATH,
     GQL_QUERIES,
     LOG_PATH,
+    LOGIN_TOKEN_PATH,
     MINER_APPLY_REQUIRED_PATH,
     MINER_CONTROL_PATH,
     MINER_OVERRIDES_PATH,
@@ -47,10 +48,20 @@ from constants import (
 )
 from drop_tracker import DROP_TRACKER_PATH, empty_drop_tracker, load_drop_tracker
 from settings import default_miner_overrides, default_settings
-from utils import CHARS_HEX_LOWER, _serialize, chunk, create_nonce, isonow, json_load
+from utils import (
+    CHARS_HEX_LOWER,
+    _serialize,
+    chunk,
+    create_nonce,
+    extract_access_token,
+    implicit_login_url,
+    isonow,
+    json_load,
+)
 
 
 WEB_CACHE_PATH = STATE_DIR / "web_cache.json"
+LOGIN_URL = implicit_login_url(ClientType.ANDROID_APP.CLIENT_ID)
 ALT_LOG_PATH = STATE_DIR / "logs" / "miner.log"
 
 
@@ -100,6 +111,13 @@ def file_lock(file_path: Path) -> asyncio.Lock:
 
 
 def write_json_atomic_sync(file_path: Path, data: dict[str, Any], *, sort: bool = False) -> None:
+    write_text_atomic_sync(
+        file_path, json.dumps(data, default=_serialize, sort_keys=sort, indent=4)
+    )
+
+
+def write_text_atomic_sync(file_path: Path, text: str) -> None:
+    # NamedTemporaryFile is created 0600, so the token never lands world-readable
     file_path.parent.mkdir(parents=True, exist_ok=True)
     temp_name = ""
     try:
@@ -111,7 +129,7 @@ def write_json_atomic_sync(file_path: Path, data: dict[str, Any], *, sort: bool 
             prefix=f".{file_path.name}.",
             suffix=".tmp",
         ) as temp_file:
-            json.dump(data, temp_file, default=_serialize, sort_keys=sort, indent=4)
+            temp_file.write(text)
             temp_name = temp_file.name
         os.replace(temp_name, file_path)
     finally:
@@ -313,7 +331,7 @@ async def get_auth_context(session: aiohttp.ClientSession) -> AuthContext:
     if token is None:
         token = extract_cookie_value(jar, URL("https://www.twitch.tv"), "auth-token")
     if token is None:
-        raise web.HTTPUnauthorized(text="Missing auth-token cookie. Log in via the miner first.")
+        raise web.HTTPUnauthorized(text="Not logged in.")
 
     device_id = extract_cookie_value(jar, client_info.CLIENT_URL, "unique_id")
     if device_id is None:
@@ -324,7 +342,7 @@ async def get_auth_context(session: aiohttp.ClientSession) -> AuthContext:
         headers={"Authorization": f"OAuth {token}"},
     ) as response:
         if response.status != 200:
-            raise web.HTTPUnauthorized(text="Auth token is invalid. Re-login via the miner.")
+            raise web.HTTPUnauthorized(text="Saved login is no longer valid.")
         payload = await response.json()
 
     return AuthContext(
@@ -664,13 +682,13 @@ async def handle_auth_get(_request: web.Request) -> web.Response:
         except web.HTTPUnauthorized as exc:
             return web.json_response({
                 "authenticated": False,
-                "login_url": "https://www.twitch.tv/login",
+                "login_url": LOGIN_URL,
                 "message": exc.text,
             })
         except Exception as exc:
             return web.json_response({
                 "authenticated": False,
-                "login_url": "https://www.twitch.tv/login",
+                "login_url": LOGIN_URL,
                 "message": str(exc),
             })
 
@@ -680,6 +698,29 @@ async def handle_auth_get(_request: web.Request) -> web.Response:
         "user_id": auth.user_id,
         "login_url": f"https://www.twitch.tv/{auth.login}" if auth.login else "https://www.twitch.tv",
     })
+
+
+async def handle_auth_login(request: web.Request) -> web.Response:
+    payload = await request.json()
+    token = extract_access_token(str(payload.get("url", "")))
+    if token is None:
+        raise web.HTTPBadRequest(
+            text="No access token found. Paste the full URL that starts with https://www.twitch.tv/#access_token="
+        )
+    timeout = aiohttp.ClientTimeout(total=8)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            "https://id.twitch.tv/oauth2/validate",
+            headers={"Authorization": f"OAuth {token}"},
+        ) as response:
+            if response.status != 200:
+                raise web.HTTPBadRequest(text="Twitch rejected this token. Log in again and paste the new URL.")
+            validated = await response.json()
+    if validated.get("client_id") != ClientType.ANDROID_APP.CLIENT_ID:
+        raise web.HTTPBadRequest(text="This token belongs to a different Twitch client. Use the Login link.")
+    async with file_lock(LOGIN_TOKEN_PATH):
+        await asyncio.to_thread(write_text_atomic_sync, LOGIN_TOKEN_PATH, token)
+    return web.json_response({"status": "queued", "login": validated.get("login", "")}, status=202)
 
 
 async def handle_drops_get(_request: web.Request) -> web.Response:
@@ -901,13 +942,28 @@ async def cleanup_refresh_tasks(app: web.Application) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+@web.middleware
+async def reject_cross_site_writes(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+) -> web.StreamResponse:
+    # Fetch Metadata CSRF guard: the page only calls itself, so a browser write
+    # from any other origin (including other ports on this host) is refused.
+    # Browsers too old to send the header are let through.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get(
+        "Sec-Fetch-Site", "same-origin"
+    ) not in ("same-origin", "none"):
+        raise web.HTTPForbidden(text="Cross-site requests are not allowed.")
+    return await handler(request)
+
+
 def create_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[reject_cross_site_writes])
     app["refresh_jobs"] = {}
     app["refresh_tasks"] = {}
     app["refresh_lock"] = asyncio.Lock()
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/auth", handle_auth_get)
+    app.router.add_post("/api/auth/login", handle_auth_login)
     app.router.add_get("/api/settings", handle_settings_get)
     app.router.add_post("/api/settings", handle_settings_post)
     app.router.add_get("/api/miner/status", handle_miner_status)

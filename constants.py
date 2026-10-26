@@ -123,6 +123,8 @@ MINER_OVERRIDES_PATH = Path(STATE_DIR, "miner_overrides.json")
 DROP_TRACKER_PATH = Path(STATE_DIR, "drop_tracker.json")
 MINER_CONTROL_PATH = Path(STATE_DIR, "miner_control.json")
 MINER_APPLY_REQUIRED_PATH = Path(STATE_DIR, "miner_apply_required.json")
+# pasted login redirect URL (or bare token), written by the WebGUI or by hand
+LOGIN_TOKEN_PATH = Path(STATE_DIR, "login_token.txt")
 MINER_CONTROL_POLL_INTERVAL = 2.0
 # Typing
 JsonType = Dict[str, Any]

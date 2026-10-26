@@ -12,6 +12,9 @@ __pycache__
 log.txt
 dump.dat
 cookies.jar
+login_token.txt
+login_token.claimed
+.*.tmp
 cookies.jar.old
 lock.file
 cache

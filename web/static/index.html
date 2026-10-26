@@ -41,6 +41,14 @@
                     <span id="authStatus">Checking login...</span>
                     <a id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Login</a>
                   </div>
+                  <form class="login-paste" id="loginForm" hidden>
+                    <label class="search-control" for="loginUrl">
+                      <span>Log in with the link above, then paste the URL you land on</span>
+                      <input id="loginUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://www.twitch.tv/#access_token=..." required>
+                    </label>
+                    <button class="button" id="loginSubmitBtn" type="submit">Send login</button>
+                    <span class="refresh-meta" id="loginMeta" role="status" aria-live="polite"></span>
+                  </form>
                 </div>
                 <div class="actions">
                   <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch Inventory</a>
