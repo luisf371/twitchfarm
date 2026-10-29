@@ -187,6 +187,17 @@ def load_apply_status() -> dict[str, Any]:
     }
 
 
+def load_pending_control_action() -> str | None:
+    # The miner resets this file to "none" once it picks the request up, so a
+    # value that stays set means nothing is running to act on it.
+    try:
+        control = json_load(MINER_CONTROL_PATH, {"action": "none"}, merge=False)
+    except Exception:
+        return None
+    action = control.get("action") if isinstance(control, dict) else None
+    return action if action in ("reload", "restart") else None
+
+
 async def mark_apply_required(changed_keys: set[str]) -> None:
     if not changed_keys:
         return
@@ -651,7 +662,9 @@ async def handle_settings_post(request: web.Request) -> web.Response:
 
 
 async def handle_miner_status(_request: web.Request) -> web.Response:
-    return web.json_response(load_apply_status())
+    return web.json_response(
+        {**load_apply_status(), "action_pending": load_pending_control_action()}
+    )
 
 
 async def handle_miner_reload(_request: web.Request) -> web.Response:
@@ -693,8 +706,10 @@ async def handle_auth_get(_request: web.Request) -> web.Response:
                 "message": exc.text,
             })
         except Exception as exc:
+            # a failed check (e.g. Twitch unreachable) is not the same as being logged out
             return web.json_response({
                 "authenticated": False,
+                "check_failed": True,
                 "login_url": LOGIN_URL,
                 "message": str(exc),
             })
