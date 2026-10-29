@@ -36,6 +36,8 @@ const state = {
   minerNote: "",
   auth: null,
   trackerReconnecting: false,
+  claimsShown: 20,
+  claimsKey: "",
   filterQuery: "",
   activeTab: "dashboard",
   draggedName: null,
@@ -52,18 +54,21 @@ const PRIORITY_MODES = [
     label: "Priority only",
     description:
       "Mine only the games on your Priority list, in the order shown. Every other game is ignored.",
+    queueNote: "Mined in this order. Other games are ignored.",
   },
   {
     value: "ENDING_SOONEST",
     label: "Ending soonest",
     description:
       "Mine Priority games first, then any other eligible game whose campaign ends the soonest.",
+    queueNote: "Mined in this order, then any other game by soonest end.",
   },
   {
     value: "LOW_AVBL_FIRST",
     label: "Low availability first",
     description:
       "Mine Priority games first, then other eligible games whose drops are rarest (lowest availability) first.",
+    queueNote: "Mined in this order, then any other game by lowest availability.",
   },
 ];
 
@@ -98,10 +103,10 @@ const elements = {
   priorityCount: document.getElementById("priorityCount"),
   normalCount: document.getElementById("normalCount"),
   blockedCount: document.getElementById("blockedCount"),
-  statCampaigns: document.getElementById("statCampaigns"),
-  statAllowedCampaigns: document.getElementById("statAllowedCampaigns"),
-  statItemsAcquired: document.getElementById("statItemsAcquired"),
-  statGames: document.getElementById("statGames"),
+  statItemsLeft: document.getElementById("statItemsLeft"),
+  statEndingSoon: document.getElementById("statEndingSoon"),
+  statClaimedToday: document.getElementById("statClaimedToday"),
+  statClaimedTotal: document.getElementById("statClaimedTotal"),
   saveStatus: document.getElementById("saveStatus"),
   priorityMode: document.getElementById("priorityMode"),
   mineAll: document.getElementById("mineAll"),
@@ -111,13 +116,25 @@ const elements = {
   campaignRefreshMeta: document.getElementById("campaignRefreshMeta"),
   refreshTrackerBtn: document.getElementById("refreshTrackerBtn"),
   trackerUpdated: document.getElementById("trackerUpdated"),
+  trackerChip: document.getElementById("trackerChip"),
+  trackerNote: document.getElementById("trackerNote"),
+  currentDropImage: document.getElementById("currentDropImage"),
+  currentEta: document.getElementById("currentEta"),
   currentDropName: document.getElementById("currentDropName"),
   currentDropContext: document.getElementById("currentDropContext"),
   currentProgressText: document.getElementById("currentProgressText"),
   currentProgressPercent: document.getElementById("currentProgressPercent"),
   currentProgressBar: document.getElementById("currentProgressBar"),
   claimCount: document.getElementById("claimCount"),
+  claimMeta: document.getElementById("claimMeta"),
   claimList: document.getElementById("claimList"),
+  claimMoreBtn: document.getElementById("claimMoreBtn"),
+  setupCard: document.getElementById("setupCard"),
+  setupSteps: document.getElementById("setupSteps"),
+  queueList: document.getElementById("queueList"),
+  queueMeta: document.getElementById("queueMeta"),
+  queueEditBtn: document.getElementById("queueEditBtn"),
+  syncHint: document.getElementById("syncHint"),
   accountPill: document.getElementById("accountPill"),
   accountText: document.getElementById("accountText"),
   authLink: document.getElementById("authLink"),
@@ -152,6 +169,9 @@ const SOON_MS = 24 * 3600000;
 // Progress arrives about once a minute while mining; much longer than this
 // without an update means the miner is idle, switching channels or not running.
 const TRACKER_STALE_MS = 6 * 60000;
+const CLAIMS_PAGE = 20;
+const QUEUE_LIMIT = 8;
+const CACHE_STALE_MS = 24 * 3600000;
 
 // tone: idle | busy | ok | warn | error. Errors also raise a toast, since the
 // status pill alone is easy to miss while working further down a list.
@@ -463,14 +483,201 @@ function updateRefreshMeta() {
   elements.campaignRefreshMeta.textContent = `Last refreshed: ${absolute} (${relative})`;
 }
 
-function updateDashboardStats() {
+// Games the miner may pick from: Priority only mode mines just the Priority list.
+function minableGames() {
   const lists = normalizeLists();
+  const names =
+    state.settings.priority_mode === "PRIORITY_ONLY"
+      ? lists.priority
+      : lists.priority.concat(lists.normal);
+  return names.filter((name) => !lists.stale.has(name));
+}
+
+function claimedWithin(ms) {
+  const cutoff = Date.now() - ms;
+  return (state.tracker?.claims || []).filter((claim) => {
+    const at = new Date(claim.claimed_at).getTime();
+    return !Number.isNaN(at) && at >= cutoff;
+  }).length;
+}
+
+function updateDashboardStats() {
+  let itemsLeft = 0;
+  let endingSoon = 0;
+  for (const name of minableGames()) {
+    const status = gameStatus(name);
+    itemsLeft += status.left;
+    if (status.endsAt && Date.parse(status.endsAt) - Date.now() < SOON_MS) {
+      endingSoon += 1;
+    }
+  }
   const claims = state.tracker?.claims || [];
 
-  elements.statCampaigns.textContent = state.campaigns.length;
-  elements.statAllowedCampaigns.textContent = lists.priority.length + lists.normal.length;
-  elements.statItemsAcquired.textContent = claims.length;
-  elements.statGames.textContent = state.games.length;
+  elements.statItemsLeft.textContent = itemsLeft;
+  // Deadlines only exist in caches refreshed after the page learned to store them.
+  const deadlinesKnown = state.campaigns.some((campaign) => campaign.ends_at);
+  elements.statEndingSoon.textContent = deadlinesKnown ? endingSoon : "-";
+  elements.statEndingSoon.title = deadlinesKnown ? "" : "Refresh from Twitch to load deadlines";
+  elements.statClaimedToday.textContent = claimedWithin(24 * 3600000);
+  elements.statClaimedTotal.textContent = claims.length;
+}
+
+function setupSteps() {
+  const priorityOnly = state.settings.priority_mode === "PRIORITY_ONLY";
+  return [
+    {
+      done: Boolean(state.refreshedAt),
+      title: "Load your campaigns",
+      copy: "Fetch the current Twitch drop campaigns so you can pick games from them.",
+      action: { label: "Refresh from Twitch", run: refreshDrops },
+    },
+    {
+      done: state.settings.priority.length > 0 || !priorityOnly,
+      title: "Choose games to mine",
+      copy: priorityOnly
+        ? "Priority only mode mines nothing until at least one game is in the Priority list."
+        : "Put the games you care about first in the Priority list.",
+      action: { label: "Open Campaigns", run: () => activateTab("campaigns") },
+    },
+  ];
+}
+
+function renderSetup() {
+  const steps = setupSteps();
+  // Only for a signed-in account: the login card covers the step before this.
+  const show = Boolean(state.auth?.authenticated) && steps.some((step) => !step.done);
+  elements.setupCard.hidden = !show;
+  if (!show) return;
+
+  const firstOpen = steps.findIndex((step) => !step.done);
+  elements.setupSteps.innerHTML = "";
+  steps.forEach((step, index) => {
+    const li = document.createElement("li");
+    li.className = step.done ? "done" : index === firstOpen ? "current" : "";
+    const marker = document.createElement("span");
+    marker.className = "setup-marker";
+    marker.setAttribute("aria-hidden", "true");
+    marker.textContent = step.done ? "✓" : String(index + 1);
+    const body = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = step.title;
+    body.appendChild(title);
+    if (!step.done) {
+      const copy = document.createElement("span");
+      copy.textContent = step.copy;
+      body.appendChild(copy);
+    }
+    li.append(marker, body);
+    if (!step.done && index === firstOpen) {
+      const button = document.createElement("button");
+      button.className = "button small";
+      button.type = "button";
+      button.textContent = step.action.label;
+      button.addEventListener("click", step.action.run);
+      li.appendChild(button);
+    }
+    elements.setupSteps.appendChild(li);
+  });
+}
+
+function createQueueItem(name, index, stale) {
+  const status = gameStatus(name);
+  const li = document.createElement("li");
+  li.className = [
+    "queue-item",
+    status.done ? "done" : "",
+    status.mining ? "mining" : "",
+    stale ? "stale" : "",
+  ].filter(Boolean).join(" ");
+
+  const rank = document.createElement("span");
+  rank.className = "queue-rank";
+  rank.textContent = index + 1;
+
+  const main = document.createElement("div");
+  main.className = "queue-main";
+  const title = document.createElement("span");
+  title.className = "queue-name";
+  title.textContent = name;
+  title.title = name;
+  main.appendChild(title);
+  if (status.summary.total > 0) {
+    const meter = document.createElement("span");
+    meter.className = "queue-meter";
+    const track = document.createElement("span");
+    track.className = "queue-track";
+    track.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("span");
+    fill.style.width = `${Math.round((status.summary.mined / status.summary.total) * 100)}%`;
+    track.appendChild(fill);
+    const count = document.createElement("span");
+    count.textContent = `${status.summary.mined}/${status.summary.total}`;
+    meter.append(track, count);
+    main.appendChild(meter);
+  }
+
+  const side = document.createElement("div");
+  side.className = "queue-side";
+  if (stale) {
+    side.appendChild(createBadge("Stale", "muted", "Not in the latest Twitch campaign list"));
+  }
+  for (const badge of gameBadges(status, 2)) {
+    side.appendChild(badge);
+  }
+  li.append(rank, main, side);
+  return li;
+}
+
+function renderQueue() {
+  const lists = normalizeLists();
+  const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
+  elements.queueMeta.textContent = mode ? mode.queueNote : "In mining order";
+  elements.queueList.innerHTML = "";
+
+  if (lists.priority.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty-state";
+    empty.textContent =
+      state.settings.priority_mode === "PRIORITY_ONLY"
+        ? "Nothing is queued, so the miner has nothing to mine. Add games to Priority."
+        : "No priority games. The miner picks eligible games by the rule above.";
+    elements.queueList.appendChild(empty);
+    return;
+  }
+
+  lists.priority.slice(0, QUEUE_LIMIT).forEach((name, index) => {
+    elements.queueList.appendChild(createQueueItem(name, index, lists.stale.has(name)));
+  });
+  const hidden = lists.priority.length - QUEUE_LIMIT;
+  if (hidden > 0) {
+    const more = document.createElement("li");
+    more.className = "queue-more";
+    more.textContent = `+${hidden} more in Priority`;
+    elements.queueList.appendChild(more);
+  }
+}
+
+function renderSyncHint() {
+  const refreshed = state.refreshedAt ? new Date(state.refreshedAt) : null;
+  const old = refreshed && !Number.isNaN(refreshed.getTime()) && Date.now() - refreshed > CACHE_STALE_MS;
+  const needsDeadlines = state.campaigns.length > 0 && !state.campaigns.some((c) => c.ends_at);
+  elements.syncHint.classList.toggle("warn", Boolean(old) || needsDeadlines);
+  elements.syncHint.textContent = !refreshed
+    ? "Load campaigns once so the Campaigns tab has games to list. The miner fetches its own data separately."
+    : old
+      ? "This list is more than a day old. Refresh to pick up new campaigns."
+      : needsDeadlines
+        ? "Refresh once more to load campaign deadlines and account link status."
+        : "Updates the games listed on the Campaigns tab. The miner fetches its own data separately.";
+}
+
+function renderDashboardPanels() {
+  updateDashboardStats();
+  renderQueue();
+  renderSetup();
+  renderSyncHint();
+  // the idle hint depends on the saved Priority list
+  renderTrackerNote(trackerState());
 }
 
 async function fetchJson(url, options = {}) {
@@ -503,7 +710,6 @@ function applyDropsData(data) {
     scheduleNormalOrderSave();
   }
   updateRefreshMeta();
-  updateDashboardStats();
   renderTracker();
 }
 
@@ -774,6 +980,120 @@ function gameCampaignSummary(name) {
     },
     { campaigns, mined: 0, total: 0, claimedDropIds }
   );
+}
+
+function soonestTime(values) {
+  let best = null;
+  for (const value of values) {
+    const time = Date.parse(value);
+    if (!Number.isNaN(time) && (best === null || time < best.time)) {
+      best = { time, value };
+    }
+  }
+  return best?.value || null;
+}
+
+function campaignHasCosmetics(campaign) {
+  return (campaign.drops || []).some((drop) =>
+    rewardsForDrop(drop).some((reward) => reward.type === "BADGE" || reward.type === "EMOTE")
+  );
+}
+
+// Mirrors the miner: cosmetic campaigns need the badge/emote toggle, others need a
+// linked account unless "mine all" bypasses that check. Empty string means mineable.
+function campaignSkipReason(campaign) {
+  if (campaignHasCosmetics(campaign)) {
+    return state.settings.enable_badges_emotes
+      ? ""
+      : "Badge and emote rewards are skipped. Turn them on in Settings.";
+  }
+  if (campaign.linked === false && !state.settings.mine_all) {
+    return "Account not linked, so this is skipped. Link it on Twitch or turn on Mine all available games in Settings.";
+  }
+  return "";
+}
+
+function isMiningGame(name) {
+  const current = state.tracker?.current;
+  return Boolean(current) && current.game?.name === name && trackerState() === "mining";
+}
+
+function gameImageUrl(name) {
+  return state.games.find((game) => game.name === name)?.image_url || "";
+}
+
+// Twitch box art URLs end in -WIDTHxHEIGHT.ext and the CDN resizes on request.
+function sizedBoxArt(url, width, height) {
+  const safe = safeHttpUrl(url);
+  return safe ? safe.replace(/-\d+x\d+(\.\w+)$/, `-${width}x${height}$1`) : "";
+}
+
+// Everything a game card needs to say about a game, from the cached campaigns,
+// the saved toggles and the live tracker.
+function gameStatus(name) {
+  const summary = gameCampaignSummary(name);
+  const now = Date.now();
+  const open = summary.campaigns.filter((campaign) => {
+    const items = campaignItemSummary(campaign, summary.claimedDropIds);
+    const ended = campaign.ends_at && Date.parse(campaign.ends_at) <= now;
+    return !ended && !(items.total > 0 && items.mined >= items.total);
+  });
+  const active = open.filter((campaign) => campaign.status !== "UPCOMING");
+  const left = active.reduce((sum, campaign) => {
+    const items = campaignItemSummary(campaign, summary.claimedDropIds);
+    return sum + items.total - items.mined;
+  }, 0);
+  const done = summary.total > 0 && summary.mined >= summary.total;
+  return {
+    summary,
+    open,
+    left,
+    done,
+    expired: !done && summary.campaigns.length > 0 && open.length === 0,
+    endsAt: soonestTime(active.map((campaign) => campaign.ends_at)),
+    startsAt:
+      active.length === 0 ? soonestTime(open.map((campaign) => campaign.starts_at)) : null,
+    skipReason:
+      open.length > 0 && open.every((campaign) => campaignSkipReason(campaign))
+        ? campaignSkipReason(open[0])
+        : "",
+    mining: isMiningGame(name),
+  };
+}
+
+function createBadge(text, className, title = "") {
+  const badge = document.createElement("span");
+  badge.className = `badge ${className}`;
+  badge.textContent = text;
+  if (title) badge.title = title;
+  return badge;
+}
+
+// Most important first, so a narrow caller can keep just the first few.
+function gameBadges(status, limit = Infinity) {
+  const badges = [];
+  if (status.mining) {
+    badges.push(createBadge("Mining", "mining"));
+  }
+  if (status.skipReason) {
+    badges.push(createBadge("Skipped", "warn", status.skipReason));
+  }
+  if (status.done) {
+    badges.push(createBadge("Done", "done"));
+  } else if (status.expired) {
+    badges.push(createBadge("Ended", "muted"));
+  } else if (status.endsAt) {
+    badges.push(createUntilLabel(status.endsAt, { prefix: "Ends in ", className: "badge time" }));
+  } else if (status.startsAt) {
+    badges.push(
+      createUntilLabel(status.startsAt, {
+        prefix: "Starts in ",
+        done: "Starting",
+        className: "badge time upcoming",
+      })
+    );
+  }
+  return badges.slice(0, limit);
 }
 
 function itemCountText(mined, total) {
@@ -1062,7 +1382,7 @@ function renderBoards() {
     : lists.blocked.length;
   updateStaleControls(lists.stale);
   elements.clearStaleBtn.disabled = lists.stale.size === 0;
-  updateDashboardStats();
+  renderDashboardPanels();
 }
 
 function updateStaleControls(stale) {
@@ -1804,100 +2124,219 @@ function rewardImageUrl(entry) {
   return reward?.image_url || "";
 }
 
-function createRewardContent(entry) {
-  const wrapper = document.createElement("span");
-  wrapper.className = "reward-content";
-  const imageUrl = rewardImageUrl(entry);
-  if (imageUrl) {
+function createThumb(url, className = "reward-thumb") {
+  const safe = safeHttpUrl(url);
+  if (safe) {
     const image = document.createElement("img");
-    image.className = "reward-thumb";
-    image.src = imageUrl;
+    image.className = className;
+    image.src = safe;
     image.alt = "";
     image.loading = "lazy";
     image.referrerPolicy = "no-referrer";
-    wrapper.appendChild(image);
-  } else {
-    const fallback = document.createElement("span");
-    fallback.className = "reward-thumb fallback";
-    fallback.setAttribute("aria-hidden", "true");
-    fallback.textContent = "?";
-    wrapper.appendChild(fallback);
+    return image;
   }
-
-  const text = document.createElement("span");
-  text.textContent = rewardText(entry);
-  wrapper.appendChild(text);
-  return wrapper;
+  const fallback = document.createElement("span");
+  fallback.className = `${className} fallback`;
+  fallback.setAttribute("aria-hidden", "true");
+  fallback.textContent = "?";
+  return fallback;
 }
 
-function renderTracker() {
-  const tracker = state.tracker || { current: null, claims: [] };
-  const current = tracker.current;
-  updateTrackerMeta();
-  updateDocumentTitle();
+function trackerNoteFor(kind) {
+  const priorityOnly = state.settings.priority_mode === "PRIORITY_ONLY";
+  if (kind === "stalled") {
+    const updated = new Date(state.tracker.current.updated_at);
+    return {
+      tone: "warn",
+      text: `The last progress update was ${formatRelativeTime(updated)}. The miner may be idle, switching channels or not running.`,
+      action: { label: "Open Console", tab: "console" },
+    };
+  }
+  if (kind === "claimed") {
+    return { tone: "info", text: "Claimed. The miner is looking for the next drop to mine." };
+  }
+  if (kind !== "idle") return null;
+  if (state.auth && !state.auth.authenticated && !state.auth.check_failed) {
+    return null; // the login card already explains what is missing
+  }
+  if (priorityOnly && state.settings.priority.length === 0) {
+    return {
+      tone: "warn",
+      text: "Nothing to mine: Priority only mode needs at least one game in the Priority list.",
+      action: { label: "Open Campaigns", tab: "campaigns" },
+    };
+  }
+  return {
+    tone: "info",
+    text: "Nothing is being mined right now. If this stays empty, the Console shows why.",
+    action: { label: "Open Console", tab: "console" },
+  };
+}
 
-  if (current) {
-    const currentMinutes = current.progress?.current_minutes || 0;
-    const requiredMinutes = current.progress?.required_minutes || 0;
-    const percent = Math.round((current.progress?.percent || 0) * 100);
-    elements.currentDropName.textContent = rewardText(current) || current.drop?.name || "Active drop";
-    setCurrentDropContext(current);
-    elements.currentProgressText.textContent = `${currentMinutes} / ${requiredMinutes} min`;
-    elements.currentProgressPercent.textContent = `${percent}%`;
-    elements.currentProgressBar.style.width = `${Math.max(0, Math.min(percent, 100))}%`;
-  } else {
+function renderTrackerNote(kind) {
+  const note = trackerNoteFor(kind);
+  const el = elements.trackerNote;
+  el.hidden = !note;
+  el.textContent = "";
+  if (!note) return;
+  el.dataset.tone = note.tone;
+  el.appendChild(document.createTextNode(note.text));
+  if (note.action) {
+    const button = document.createElement("button");
+    button.className = "link-button";
+    button.type = "button";
+    button.textContent = note.action.label;
+    button.addEventListener("click", () => activateTab(note.action.tab));
+    el.append(" ", button);
+  }
+}
+
+const TRACKER_CHIP_LABELS = {
+  mining: "Mining",
+  claimed: "Claimed",
+  stalled: "Stalled?",
+  idle: "Idle",
+};
+
+function renderCurrentDrop() {
+  const current = state.tracker?.current;
+  const kind = trackerState();
+  elements.trackerChip.dataset.state = kind;
+  elements.trackerChip.textContent = TRACKER_CHIP_LABELS[kind];
+  renderTrackerNote(kind);
+
+  const imageUrl = safeHttpUrl(current ? rewardImageUrl(current) : "");
+  elements.currentDropImage.hidden = !imageUrl;
+  if (imageUrl && elements.currentDropImage.getAttribute("src") !== imageUrl) {
+    elements.currentDropImage.src = imageUrl;
+  }
+
+  elements.currentEta.textContent = "";
+  if (!current) {
     elements.currentDropName.textContent = "No active drop";
     elements.currentDropContext.textContent = "Waiting for miner progress.";
     elements.currentProgressText.textContent = "0 / 0 min";
     elements.currentProgressPercent.textContent = "0%";
     elements.currentProgressBar.style.width = "0%";
+    return;
   }
 
-  const claims = (tracker.claims || []).slice().reverse();
+  const currentMinutes = current.progress?.current_minutes || 0;
+  const requiredMinutes = current.progress?.required_minutes || 0;
+  const percent = Math.round((current.progress?.percent || 0) * 100);
+  elements.currentDropName.textContent = rewardText(current) || current.drop?.name || "Active drop";
+  setCurrentDropContext(current);
+  elements.currentProgressText.textContent = `${currentMinutes} / ${requiredMinutes} min`;
+  elements.currentProgressPercent.textContent = `${percent}%`;
+  elements.currentProgressBar.style.width = `${Math.max(0, Math.min(percent, 100))}%`;
+
+  const remaining = requiredMinutes - currentMinutes;
+  if (kind === "mining" && remaining > 0) {
+    const finish = new Date(Date.now() + remaining * 60000);
+    const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(finish);
+    elements.currentEta.textContent = `${formatTimeLeft(remaining * 60000)} left, done around ${clock}`;
+  }
+}
+
+function claimDayLabel(date) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const day = new Date(date);
+  day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(date);
+}
+
+function createClaimRow(claim, at) {
+  const row = document.createElement("div");
+  row.className = "claim-row";
+  if (at) {
+    row.title = formatClaimTimestamp(claim.claimed_at);
+  }
+
+  const main = document.createElement("div");
+  main.className = "claim-main";
+  const reward = document.createElement("strong");
+  reward.className = "claim-reward";
+  reward.textContent = rewardText(claim);
+  const sub = document.createElement("span");
+  sub.className = "claim-sub";
+  sub.textContent = [claim.game?.name, claim.campaign?.name].filter(Boolean).join(" · ");
+  main.append(reward, sub);
+
+  const side = document.createElement("div");
+  side.className = "claim-side";
+  const channelName = claim.channel?.name || claim.channel?.login;
+  const link = channelName ? createChannelLink(claim.channel, channelName) : null;
+  if (link) {
+    side.appendChild(link);
+  } else if (channelName) {
+    const plain = document.createElement("span");
+    plain.textContent = channelName;
+    side.appendChild(plain);
+  }
+  if (at) {
+    side.appendChild(createAgoLabel(claim.claimed_at, "claim-time"));
+  }
+
+  row.append(createThumb(rewardImageUrl(claim)), main, side);
+  return row;
+}
+
+function renderClaims() {
+  const claims = (state.tracker?.claims || []).slice().reverse();
   elements.claimCount.textContent = claims.length;
-  updateDashboardStats();
+
+  // Progress ticks re-render the tracker every minute; skip the rebuild unless the list changed.
+  const key = `${claims.length}|${claims[0]?.event_id}|${state.claimsShown}`;
+  if (key === state.claimsKey) return;
+  state.claimsKey = key;
+
   elements.claimList.innerHTML = "";
   if (claims.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
     empty.textContent = "No claimed drops recorded yet.";
     elements.claimList.appendChild(empty);
+    elements.claimMeta.textContent = "Most recent first";
+    elements.claimMoreBtn.hidden = true;
     return;
   }
 
-  for (const claim of claims.slice(0, 20)) {
-    const row = document.createElement("div");
-    row.className = "claim-row";
-    const claimedTitle = formatClaimTimestamp(claim.claimed_at);
-    if (claimedTitle) {
-      row.title = claimedTitle;
+  const visible = claims.slice(0, state.claimsShown);
+  let lastDay = null;
+  for (const claim of visible) {
+    const at = new Date(claim.claimed_at);
+    const valid = !Number.isNaN(at.getTime());
+    const day = valid ? claimDayLabel(at) : "Earlier";
+    if (day !== lastDay) {
+      const heading = document.createElement("div");
+      heading.className = "claim-day";
+      heading.textContent = day;
+      elements.claimList.appendChild(heading);
+      lastDay = day;
     }
-    const channelName = claim.channel?.name || claim.channel?.login || "Unknown";
-    const cells = [
-      ["Application", claim.game?.name || "Unknown", null],
-      ["Reward", "", createRewardContent(claim)],
-      ["Campaign", claim.campaign?.name || "Unknown", null],
-      ["Channel", channelName, createChannelLink(claim.channel, channelName)],
-    ];
-
-    for (const [label, value, content] of cells) {
-      const cell = document.createElement("div");
-      cell.className = "claim-cell";
-      const labelEl = document.createElement("span");
-      labelEl.className = "claim-label";
-      labelEl.textContent = label;
-      const valueEl = document.createElement("span");
-      valueEl.className = "claim-value";
-      if (content) {
-        valueEl.appendChild(content);
-      } else {
-        valueEl.textContent = value;
-      }
-      cell.append(labelEl, valueEl);
-      row.appendChild(cell);
-    }
-    elements.claimList.appendChild(row);
+    elements.claimList.appendChild(createClaimRow(claim, valid));
   }
+
+  const remaining = claims.length - visible.length;
+  elements.claimMeta.textContent = `Showing ${visible.length} of ${claims.length}, most recent first`;
+  elements.claimMoreBtn.hidden = remaining <= 0;
+  elements.claimMoreBtn.textContent = `Show ${Math.min(CLAIMS_PAGE, remaining)} more`;
+}
+
+function renderTracker() {
+  updateTrackerMeta();
+  updateDocumentTitle();
+  renderCurrentDrop();
+  renderClaims();
+  renderDashboardPanels();
 }
 
 async function loadDropTracker() {
@@ -2020,6 +2459,8 @@ function renderAuth(data) {
       ? `${message} Log in again to keep mining.`
       : DEFAULT_LOGIN_REASON;
   }
+  renderSetup();
+  renderCurrentDrop();
 }
 
 function handleAccountPillClick(event) {
@@ -2136,20 +2577,24 @@ function attachHandlers() {
     button.addEventListener("keydown", handleTabKeydown);
   }
 
+  // The queue note and the "skipped" badges depend on these, so redraw with them.
   elements.priorityMode.addEventListener("change", (event) => {
     state.settings.priority_mode = event.target.value;
     updatePriorityModeTitle();
     scheduleSave();
+    renderBoards();
   });
 
   elements.mineAll.addEventListener("change", (event) => {
     state.settings.mine_all = event.target.checked;
     scheduleSave();
+    renderBoards();
   });
 
   elements.enableBadgesEmotes.addEventListener("change", (event) => {
     state.settings.enable_badges_emotes = event.target.checked;
     scheduleSave();
+    renderBoards();
   });
 
   elements.reloadMinerBtn.addEventListener("click", () => queueMinerAction("reload"));
@@ -2157,6 +2602,11 @@ function attachHandlers() {
   elements.bannerReloadBtn.addEventListener("click", () => queueMinerAction("reload"));
   elements.bannerRestartBtn.addEventListener("click", () => queueMinerAction("restart"));
   elements.accountPill.addEventListener("click", handleAccountPillClick);
+  elements.claimMoreBtn.addEventListener("click", () => {
+    state.claimsShown += CLAIMS_PAGE;
+    renderClaims();
+  });
+  elements.queueEditBtn.addEventListener("click", () => activateTab("campaigns"));
 
   for (const button of elements.refreshButtons) {
     button.addEventListener("click", refreshDrops);
@@ -2193,6 +2643,8 @@ function tick() {
   updateRefreshMeta();
   updateTrackerMeta();
   updateDocumentTitle();
+  renderCurrentDrop();
+  renderSyncHint();
   refreshTimeLabels();
 }
 
