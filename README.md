@@ -26,6 +26,14 @@ This fork runs **headless** (no desktop GUI) and is driven from the console and 
 - Use `--all` to mine campaigns even when the managed account isn't linked to them, and `--enable-badges-emotes` to include badge/emote reward campaigns.
 - For more games, link your Twitch account to game accounts on the [campaigns page](https://www.twitch.tv/drops/campaigns).
 
+### Web GUI:
+
+- **Dashboard**: what is being mined and how long it has left, a live Mining / Stalled indicator, your Priority queue with deadlines, and the claim history. A first-run card walks through logging in, loading campaigns and choosing games.
+- **Campaigns**: drag games between Priority (mined in the order shown), Normal and Blocked. Cards show a rank, deadlines, and a "Skipped" badge with the reason when the miner will pass on a game (account not linked, or badge/emote rewards switched off). Press `/` anywhere to search; filters hide finished games or show only those ending within 24 hours. On a phone one list is shown at a time.
+- **Console**: the miner log with level colours, a text and level filter, and a copy button. It follows the newest line, and stops redrawing while you scroll up or select text. It needs the miner to run with `--log`.
+- **Settings**: the "mine all" and badge/emote toggles, plus Reload / Full Restart. Whenever a saved change is not yet applied, a banner under the header offers Reload Miner from any tab. Full Restart exits the miner process, so it only comes back under a restart policy such as the one in the bundled compose files.
+- The Campaigns tab reads a snapshot taken by the web server's own **Refresh from Twitch** button, separate from the miner's inventory. Deadlines, link status and box art are stored in that snapshot, so refresh once after upgrading to see them.
+
 ### Docker multi-instance usage:
 
 The default `docker-compose.yml` remains the single-instance deployment path. For multiple isolated account instances from one app folder, run `./management.sh` on a Linux Docker host and use the interactive menu to create and start instances.

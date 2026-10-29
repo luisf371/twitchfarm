@@ -41,6 +41,14 @@ const state = {
   filterQuery: "",
   statusFilter: "all",
   mobileBoard: "priority",
+  logData: null,
+  logEntries: [],
+  logText: "",
+  logsPinned: true,
+  logsBehind: false,
+  logLevel: "all",
+  logFilter: "",
+  logLimit: 100,
   activeTab: "dashboard",
   draggedName: null,
   dragPlacement: null,
@@ -170,6 +178,11 @@ const elements = {
   consoleOutput: document.getElementById("consoleOutput"),
   consoleLive: document.getElementById("consoleLive"),
   refreshLogsBtn: document.getElementById("refreshLogsBtn"),
+  logFilter: document.getElementById("logFilter"),
+  logLevel: document.getElementById("logLevel"),
+  logLimit: document.getElementById("logLimit"),
+  copyLogsBtn: document.getElementById("copyLogsBtn"),
+  jumpLatestBtn: document.getElementById("jumpLatestBtn"),
   reloadMinerBtn: document.getElementById("reloadMinerBtn"),
   restartMinerBtn: document.getElementById("restartMinerBtn"),
   minerControlMeta: document.getElementById("minerControlMeta"),
@@ -1042,10 +1055,11 @@ function gameImageUrl(name) {
   return state.games.find((game) => game.name === name)?.image_url || "";
 }
 
-// Twitch box art URLs end in -WIDTHxHEIGHT.ext and the CDN resizes on request.
+// Twitch box art URLs end in -WIDTHxHEIGHT.ext (the miner strips the same suffix) and the
+// CDN resizes on request.
 function sizedBoxArt(url, width, height) {
   const safe = safeHttpUrl(url);
-  return safe ? safe.replace(/-\d+x\d+(\.\w+)$/, `-${width}x${height}$1`) : "";
+  return safe ? safe.replace(/-\d+x\d+(\.(?:jpg|png|gif))$/i, `-${width}x${height}$1`) : "";
 }
 
 // Everything a game card needs to say about a game, from the cached campaigns,
@@ -2602,25 +2616,160 @@ function connectTrackerStream() {
   };
 }
 
-function renderLogs(data) {
-  const lines = data.lines || [];
+// File log lines look like "2026-10-29 04:46:06.440:\t   INFO:\tmessage". Lines that do
+// not match (tracebacks, wrapped output) belong to the entry above them.
+const LOG_LINE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2})\.\d{3}:\s+([A-Z]+):\s?(.*)$/;
+const LOG_LEVEL_RANK = { DEBUG: 0, CALL: 1, INFO: 2, WARNING: 3, ERROR: 4, CRITICAL: 5 };
+const LOG_LEVEL_FILTERS = { all: 0, info: 2, warning: 3, error: 4 };
+const LOG_NEAR_BOTTOM_PX = 24;
+
+function parseLogLines(lines) {
+  let level = "INFO";
+  return lines.map((raw) => {
+    const match = LOG_LINE.exec(raw);
+    if (!match) {
+      return { raw, parsed: false, level, message: raw };
+    }
+    level = match[5];
+    return {
+      raw,
+      parsed: true,
+      level,
+      stamp: `${match[2]}-${match[3]} ${match[4]}`,
+      full: `${match[1]}-${match[2]}-${match[3]} ${match[4]}`,
+      message: match[6],
+    };
+  });
+}
+
+function logRank(level) {
+  return LOG_LEVEL_RANK[level] ?? LOG_LEVEL_RANK.INFO;
+}
+
+function visibleLogEntries() {
+  const minRank = LOG_LEVEL_FILTERS[state.logLevel] ?? 0;
+  const needle = state.logFilter.trim().toLowerCase();
+  return state.logEntries.filter(
+    (entry) =>
+      logRank(entry.level) >= minRank && (!needle || entry.raw.toLowerCase().includes(needle))
+  );
+}
+
+function createLogLine(entry) {
+  const line = document.createElement("div");
+  const level = entry.level.toLowerCase().replace(/[^a-z]/g, "");
+  line.className = `log-line level-${level}${entry.parsed ? "" : " continued"}`;
+  if (!entry.parsed) {
+    line.textContent = entry.message;
+    return line;
+  }
+  const stamp = document.createElement("span");
+  stamp.className = "log-time";
+  stamp.textContent = entry.stamp;
+  stamp.title = entry.full;
+  const label = document.createElement("span");
+  label.className = "log-level";
+  label.textContent = entry.level;
+  const message = document.createElement("span");
+  message.className = "log-message";
+  message.textContent = entry.message;
+  line.append(stamp, " ", label, " ", message);
+  return line;
+}
+
+function isNearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < LOG_NEAR_BOTTOM_PX;
+}
+
+function selectionInside(el) {
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && el.contains(selection.anchorNode));
+}
+
+function renderConsoleMeta() {
+  const data = state.logData;
+  if (!data) return;
   if (!data.exists) {
-    elements.consoleOutput.textContent = data.message || "No miner log file found.";
     elements.consoleMeta.textContent = "Log file missing";
     return;
   }
-
-  elements.consoleOutput.textContent = lines.join("\n");
-  elements.consoleMeta.textContent =
-    lines.length > 0
-      ? `${lines.length} lines from ${data.path || "log file"}`
-      : `${data.path || "Log file"} is empty`;
-  elements.consoleOutput.scrollTop = elements.consoleOutput.scrollHeight;
+  const total = state.logEntries.length;
+  const shown = visibleLogEntries().length;
+  const parts = [shown === total ? `${total} lines` : `${shown} of ${total} lines`];
+  parts.push(`from ${data.path || "log file"}`);
+  const modified = data.modified ? new Date(data.modified) : null;
+  if (modified && !Number.isNaN(modified.getTime())) {
+    parts.push(`last written ${formatRelativeTime(modified)}`);
+  }
+  let text = parts.join(", ");
+  if (state.logsBehind) {
+    text += ". Paused while you read, scroll to the bottom to resume.";
+  }
+  elements.consoleMeta.textContent = text;
 }
 
-async function loadLogs() {
+function updateConsoleControls() {
+  const live = Boolean(state.logsTimer) && state.logsPinned;
+  setConsoleLive(live);
+  elements.jumpLatestBtn.hidden = state.logsPinned;
+}
+
+function renderConsoleLines() {
+  const out = elements.consoleOutput;
+  const data = state.logData;
+  if (!data || !data.exists) {
+    out.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "log-empty";
+    empty.textContent = data?.message || "No miner log file found.";
+    out.appendChild(empty);
+    renderConsoleMeta();
+    return;
+  }
+
+  const shown = visibleLogEntries();
+  const fragment = document.createDocumentFragment();
+  for (const entry of shown) {
+    fragment.appendChild(createLogLine(entry));
+  }
+  if (shown.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "log-empty";
+    empty.textContent =
+      state.logEntries.length === 0 ? "The log file is empty." : "No lines match the filter.";
+    fragment.appendChild(empty);
+  }
+  out.replaceChildren(fragment);
+  if (state.logsPinned) {
+    out.scrollTop = out.scrollHeight;
+  }
+  renderConsoleMeta();
+}
+
+// Polls only redraw while the reader is at the bottom and not selecting text; otherwise
+// they would drag the view away from what is being read or wipe the selection.
+function applyLogData(data, { force = false } = {}) {
+  state.logData = data;
+  const text = (data.lines || []).join("\n");
+  const unchanged = data.exists && text === state.logText && !force;
+  if (unchanged) {
+    renderConsoleMeta();
+    return;
+  }
+  if (!force && data.exists && (!state.logsPinned || selectionInside(elements.consoleOutput))) {
+    state.logsBehind = true;
+    renderConsoleMeta();
+    return;
+  }
+  state.logsBehind = false;
+  state.logText = text;
+  state.logEntries = data.exists ? parseLogLines(data.lines || []) : [];
+  renderConsoleLines();
+}
+
+async function loadLogs({ force = false } = {}) {
   try {
-    renderLogs(await fetchJson("/api/logs?limit=100"));
+    applyLogData(await fetchJson(`/api/logs?limit=${state.logLimit}`), { force });
   } catch (error) {
     elements.consoleMeta.textContent = `Log load failed: ${error.message}`;
   }
@@ -2633,12 +2782,15 @@ function setConsoleLive(active) {
 }
 
 function startLogUpdates() {
-  loadLogs();
+  state.logsPinned = true;
   if (state.logsTimer) {
     clearInterval(state.logsTimer);
   }
-  state.logsTimer = setInterval(loadLogs, 5000);
-  setConsoleLive(true);
+  state.logsTimer = setInterval(() => {
+    if (!document.hidden) loadLogs();
+  }, 5000);
+  updateConsoleControls();
+  loadLogs({ force: true });
 }
 
 function stopLogUpdates() {
@@ -2646,7 +2798,50 @@ function stopLogUpdates() {
     clearInterval(state.logsTimer);
     state.logsTimer = null;
   }
-  setConsoleLive(false);
+  updateConsoleControls();
+}
+
+function handleLogScroll() {
+  const pinned = isNearBottom(elements.consoleOutput);
+  if (pinned === state.logsPinned) return;
+  state.logsPinned = pinned;
+  updateConsoleControls();
+  if (pinned && state.logsBehind) {
+    loadLogs({ force: true });
+  }
+}
+
+// navigator.clipboard needs a secure context, and this page is usually plain http on a LAN.
+function copyToClipboard(text) {
+  if (window.isSecureContext && navigator.clipboard) {
+    return navigator.clipboard.writeText(text);
+  }
+  return new Promise((resolve, reject) => {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    if (copied) resolve();
+    else reject(new Error("The browser blocked copying."));
+  });
+}
+
+async function copyLogs() {
+  const lines = visibleLogEntries().map((entry) => entry.raw);
+  if (lines.length === 0) {
+    showToast("There are no log lines to copy.", "info", 3000);
+    return;
+  }
+  try {
+    await copyToClipboard(lines.join("\n"));
+    showToast(`Copied ${lines.length} log line${lines.length === 1 ? "" : "s"}.`, "ok", 3000);
+  } catch (error) {
+    setStatus(`Copy failed: ${error.message}`, "error");
+  }
 }
 
 const DEFAULT_LOGIN_REASON = "The miner needs a Twitch login to see and claim drops.";
@@ -2881,7 +3076,30 @@ function attachHandlers() {
     }
   });
 
-  elements.refreshLogsBtn.addEventListener("click", loadLogs);
+  elements.refreshLogsBtn.addEventListener("click", () => {
+    state.logsPinned = true;
+    updateConsoleControls();
+    loadLogs({ force: true });
+  });
+  elements.jumpLatestBtn.addEventListener("click", () => {
+    state.logsPinned = true;
+    updateConsoleControls();
+    loadLogs({ force: true });
+  });
+  elements.consoleOutput.addEventListener("scroll", handleLogScroll, { passive: true });
+  elements.logFilter.addEventListener("input", (event) => {
+    state.logFilter = event.target.value;
+    renderConsoleLines();
+  });
+  elements.logLevel.addEventListener("change", (event) => {
+    state.logLevel = event.target.value;
+    renderConsoleLines();
+  });
+  elements.logLimit.addEventListener("change", (event) => {
+    state.logLimit = Number(event.target.value) || 100;
+    loadLogs({ force: true });
+  });
+  elements.copyLogsBtn.addEventListener("click", copyLogs);
   elements.loginForm.addEventListener("submit", submitLogin);
   window.addEventListener("wheel", handleDragWheel, { passive: true });
   window.addEventListener("keydown", handleDragKeydown);
@@ -2897,6 +3115,7 @@ function tick() {
   updateDocumentTitle();
   renderCurrentDrop();
   renderSyncHint();
+  renderConsoleMeta();
   refreshTimeLabels();
 }
 
