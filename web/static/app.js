@@ -39,6 +39,8 @@ const state = {
   claimsShown: 20,
   claimsKey: "",
   filterQuery: "",
+  statusFilter: "all",
+  mobileBoard: "priority",
   activeTab: "dashboard",
   draggedName: null,
   dragPlacement: null,
@@ -62,6 +64,7 @@ const PRIORITY_MODES = [
     description:
       "Mine Priority games first, then any other eligible game whose campaign ends the soonest.",
     queueNote: "Mined in this order, then any other game by soonest end.",
+    normalRule: "soonest ending first",
   },
   {
     value: "LOW_AVBL_FIRST",
@@ -69,6 +72,7 @@ const PRIORITY_MODES = [
     description:
       "Mine Priority games first, then other eligible games whose drops are rarest (lowest availability) first.",
     queueNote: "Mined in this order, then any other game by lowest availability.",
+    normalRule: "lowest availability first",
   },
 ];
 
@@ -76,6 +80,12 @@ const COLUMNS = {
   priority: "priority",
   normal: "normal",
   blocked: "blocked",
+};
+
+const COLUMN_LABELS = {
+  priority: "Priority",
+  normal: "Normal",
+  blocked: "Blocked",
 };
 
 const ACTIVE_TAB_STORAGE_KEY = "twitchDropsControl.activeTab";
@@ -145,6 +155,15 @@ const elements = {
   loginSubmitBtn: document.getElementById("loginSubmitBtn"),
   loginMeta: document.getElementById("loginMeta"),
   gameSearch: document.getElementById("gameSearch"),
+  showFilter: document.getElementById("showFilter"),
+  boardSwitch: document.getElementById("boardSwitch"),
+  boards: document.getElementById("boards"),
+  priorityNote: document.getElementById("priorityNote"),
+  normalNote: document.getElementById("normalNote"),
+  blockedNote: document.getElementById("blockedNote"),
+  switchPriorityCount: document.getElementById("switchPriorityCount"),
+  switchNormalCount: document.getElementById("switchNormalCount"),
+  switchBlockedCount: document.getElementById("switchBlockedCount"),
   clearStaleBtn: document.getElementById("clearStaleBtn"),
   priorityModeTooltip: document.getElementById("priorityModeTooltip"),
   consoleMeta: document.getElementById("consoleMeta"),
@@ -411,7 +430,7 @@ function formatTimeLeft(ms) {
   const days = Math.floor(hours / 24);
 
   if (days >= 2) return `${days}d`;
-  if (hours >= 10) return `${hours}h`;
+  if (hours >= 10 || (hours >= 1 && minutes % 60 === 0)) return `${hours}h`;
   if (hours >= 1) return `${hours}h ${minutes % 60}m`;
   return `${minutes}m`;
 }
@@ -430,7 +449,7 @@ function updateTimeLabel(el) {
     if (Number.isNaN(left)) return;
     el.textContent =
       left > 0
-        ? `${el.dataset.untilPrefix || ""}${formatTimeLeft(left)}`
+        ? `${el.dataset.untilPrefix || ""}${formatTimeLeft(left)}${el.dataset.untilSuffix || ""}`
         : el.dataset.untilDone || "Ended";
     el.classList.toggle("soon", left > 0 && left < SOON_MS);
   }
@@ -450,11 +469,12 @@ function createAgoLabel(iso, className = "") {
   return span;
 }
 
-function createUntilLabel(iso, { prefix = "", done = "Ended", className = "" } = {}) {
+function createUntilLabel(iso, { prefix = "", suffix = "", done = "Ended", className = "" } = {}) {
   const span = document.createElement("span");
   span.className = className;
   span.dataset.until = iso;
   span.dataset.untilPrefix = prefix;
+  span.dataset.untilSuffix = suffix;
   span.dataset.untilDone = done;
   updateTimeLabel(span);
   return span;
@@ -1070,12 +1090,12 @@ function createBadge(text, className, title = "") {
 }
 
 // Most important first, so a narrow caller can keep just the first few.
-function gameBadges(status, limit = Infinity) {
+function gameBadges(status, limit = Infinity, { skip = true } = {}) {
   const badges = [];
   if (status.mining) {
     badges.push(createBadge("Mining", "mining"));
   }
-  if (status.skipReason) {
+  if (skip && status.skipReason) {
     badges.push(createBadge("Skipped", "warn", status.skipReason));
   }
   if (status.done) {
@@ -1190,6 +1210,61 @@ function createRewardPill(drop, reward, claimedDropIds) {
   return pill;
 }
 
+function createMetaSpan(text, className = "") {
+  const span = document.createElement("span");
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
+function createCampaignMeta(campaign) {
+  const meta = document.createElement("div");
+  meta.className = "campaign-meta";
+
+  const upcoming = campaign.status === "UPCOMING";
+  const when = upcoming ? campaign.starts_at : campaign.ends_at;
+  if (when && !Number.isNaN(Date.parse(when))) {
+    const span = createMetaSpan(`${upcoming ? "Starts" : "Ends"} ${formatTrackerDate(when)} (`);
+    span.appendChild(
+      createUntilLabel(when, {
+        prefix: upcoming ? "in " : "",
+        suffix: upcoming ? "" : " left",
+        done: upcoming ? "now" : "ended",
+      })
+    );
+    span.append(")");
+    meta.appendChild(span);
+  }
+
+  if (campaign.linked === true) {
+    meta.appendChild(createMetaSpan("Account linked", "linked"));
+  } else if (campaign.linked === false) {
+    meta.appendChild(createMetaSpan("Account not linked", "unlinked"));
+    const url = safeHttpUrl(campaign.link_url);
+    if (url) {
+      const link = document.createElement("a");
+      link.className = "channel-link";
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = "Link account";
+      meta.appendChild(link);
+    }
+  }
+  if (campaignHasCosmetics(campaign)) {
+    meta.appendChild(createMetaSpan("Badge and emote rewards"));
+  }
+
+  const reason = campaignSkipReason(campaign);
+  if (reason) {
+    const note = document.createElement("p");
+    note.className = "campaign-skip";
+    note.textContent = reason;
+    meta.appendChild(note);
+  }
+  return meta.childElementCount > 0 ? meta : null;
+}
+
 function createCampaignDetails(summary) {
   const panel = document.createElement("div");
   panel.className = "campaign-details";
@@ -1218,6 +1293,8 @@ function createCampaignDetails(summary) {
 
     head.append(title, status, count);
     entry.appendChild(head);
+    const meta = createCampaignMeta(campaign);
+    if (meta) entry.appendChild(meta);
 
     const rewards = document.createElement("div");
     rewards.className = "campaign-rewards";
@@ -1233,13 +1310,44 @@ function createCampaignDetails(summary) {
   return panel;
 }
 
+function createGameArt(name) {
+  const raw = gameImageUrl(name);
+  const src = sizedBoxArt(raw, 90, 120);
+  if (!src) return null;
+  const image = document.createElement("img");
+  image.className = "game-art";
+  image.alt = "";
+  image.loading = "lazy";
+  image.referrerPolicy = "no-referrer";
+  image.src = src;
+  // Fall back to the URL exactly as Twitch gave it, then give up quietly.
+  image.addEventListener("error", () => {
+    const original = safeHttpUrl(raw);
+    if (original && image.src !== original) {
+      image.src = original;
+    } else {
+      image.remove();
+    }
+  });
+  return image;
+}
+
 function renderList(listEl, items, controls, column, options = {}) {
   listEl.innerHTML = "";
   listEl.dataset.column = column;
 
+  if (items.length === 0 && options.emptyText) {
+    const empty = document.createElement("li");
+    empty.className = "list-empty";
+    empty.textContent = options.emptyText;
+    listEl.appendChild(empty);
+    return;
+  }
+
   items.forEach((name, index) => {
     const isStale = options.stale && options.stale.has(name);
-    const summary = gameCampaignSummary(name);
+    const status = gameStatus(name);
+    const summary = status.summary;
     const hasCampaigns = summary.campaigns.length > 0;
     const expanded = state.expandedGames.has(name);
     const li = document.createElement("li");
@@ -1248,6 +1356,8 @@ function renderList(listEl, items, controls, column, options = {}) {
       isStale ? "stale" : "",
       hasCampaigns ? "has-campaigns" : "",
       expanded ? "expanded" : "",
+      status.mining ? "mining" : "",
+      status.done ? "done" : "",
     ].filter(Boolean).join(" ");
     li.draggable = false;
     li.dataset.name = name;
@@ -1263,14 +1373,29 @@ function renderList(listEl, items, controls, column, options = {}) {
     li.addEventListener("pointerup", handleDragPointerUp);
     li.addEventListener("pointercancel", handleDragPointerCancel);
 
+    const head = document.createElement("div");
+    head.className = "item-head";
+    const art = createGameArt(name);
+    if (art) head.appendChild(art);
+    const info = document.createElement("div");
+    info.className = "item-info";
+
     const row = document.createElement("div");
     row.className = "item-row";
-
+    const heading = document.createElement("span");
+    heading.className = "item-title";
+    if (options.rank) {
+      // the position in the saved list, not in the filtered view
+      const rank = document.createElement("span");
+      rank.className = "rank";
+      rank.textContent = `#${state.settings.priority.indexOf(name) + 1}`;
+      heading.appendChild(rank);
+    }
     const title = document.createElement("span");
     title.className = "game-name";
     title.textContent = name;
-
-    row.appendChild(title);
+    heading.appendChild(title);
+    row.appendChild(heading);
     if (hasCampaigns) {
       const itemSummary = document.createElement("span");
       itemSummary.className =
@@ -1285,7 +1410,20 @@ function renderList(listEl, items, controls, column, options = {}) {
       row.appendChild(badge);
       li.appendChild(createStaleRemoveButton(name));
     }
-    li.appendChild(row);
+    info.appendChild(row);
+
+    // a blocked game is never mined, so why it would be skipped is beside the point
+    const badges = isStale
+      ? []
+      : gameBadges(status, Infinity, { skip: column !== COLUMNS.blocked });
+    if (badges.length > 0) {
+      const line = document.createElement("div");
+      line.className = "item-badges";
+      line.append(...badges);
+      info.appendChild(line);
+    }
+    head.appendChild(info);
+    li.appendChild(head);
 
     const actions = document.createElement("div");
     actions.className = "item-actions";
@@ -1316,6 +1454,55 @@ function renderList(listEl, items, controls, column, options = {}) {
   });
 }
 
+function boardNotes() {
+  const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
+  const priorityOnly = !mode || mode.value === "PRIORITY_ONLY";
+  return {
+    priority: "Mined first, top to bottom. Drag cards or use Up and Down to reorder.",
+    normal: priorityOnly
+      ? "Ignored in Priority only mode. Move a game to Priority to mine it."
+      : `Mined after Priority, ${mode.normalRule}. Order here is only for your own sorting.`,
+    normalTone: priorityOnly ? "warn" : "",
+    blocked: "Never mined, whatever the priority mode.",
+  };
+}
+
+function isFiltering() {
+  return state.filterQuery.trim().length > 0 || state.statusFilter !== "all";
+}
+
+function matchesGameFilters(name) {
+  if (state.statusFilter !== "all") {
+    const status = gameStatus(name);
+    if (state.statusFilter === "items" && status.open.length === 0) return false;
+    if (
+      state.statusFilter === "soon" &&
+      !(status.endsAt && Date.parse(status.endsAt) - Date.now() < SOON_MS)
+    ) {
+      return false;
+    }
+  }
+  return matchesGameSearch(name);
+}
+
+function emptyBoardText(column, total) {
+  if (total > 0) return "No games match the current search or filter.";
+  if (column === COLUMNS.priority) return "Drag a game here, or press Priority on a card.";
+  if (column === COLUMNS.blocked) return "Games you never want mined go here.";
+  return state.refreshedAt
+    ? "Every game is in another list."
+    : "Nothing to list yet. Use Refresh from Twitch.";
+}
+
+function updateBoardSwitch() {
+  elements.boards.dataset.mobileBoard = state.mobileBoard;
+  for (const button of elements.boardSwitch.querySelectorAll("[data-board]")) {
+    const selected = button.dataset.board === state.mobileBoard;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+}
+
 function renderBoards() {
   if (state.pointerDrag?.active) {
     // Rebuilding the lists mid-drag would detach the card being dragged.
@@ -1326,9 +1513,9 @@ function renderBoards() {
 
   const lists = normalizeLists();
   const visible = {
-    priority: lists.priority.filter(matchesGameSearch),
-    normal: lists.normal.filter(matchesGameSearch),
-    blocked: lists.blocked.filter(matchesGameSearch),
+    priority: lists.priority.filter(matchesGameFilters),
+    normal: lists.normal.filter(matchesGameFilters),
+    blocked: lists.blocked.filter(matchesGameFilters),
   };
   const animate = state.animateBoards;
 
@@ -1340,7 +1527,13 @@ function renderBoards() {
       { label: "Block", style: "warn", action: moveToBlocked },
     ],
     COLUMNS.priority,
-    { withReorder: true, stale: lists.stale, animate }
+    {
+      withReorder: true,
+      rank: true,
+      stale: lists.stale,
+      animate,
+      emptyText: emptyBoardText(COLUMNS.priority, lists.priority.length),
+    }
   );
 
   renderList(
@@ -1351,7 +1544,11 @@ function renderBoards() {
       { label: "Block", style: "warn", action: moveToBlocked },
     ],
     COLUMNS.normal,
-    { stale: lists.stale, animate }
+    {
+      stale: lists.stale,
+      animate,
+      emptyText: emptyBoardText(COLUMNS.normal, lists.normal.length),
+    }
   );
 
   renderList(
@@ -1362,7 +1559,11 @@ function renderBoards() {
       { label: "Normal", style: "secondary", action: moveToNormal },
     ],
     COLUMNS.blocked,
-    { stale: lists.stale, animate }
+    {
+      stale: lists.stale,
+      animate,
+      emptyText: emptyBoardText(COLUMNS.blocked, lists.blocked.length),
+    }
   );
 
   // Cards ease in once when they first appear; later redraws must stay still.
@@ -1370,16 +1571,26 @@ function renderBoards() {
     state.animateBoards = false;
   }
 
-  const filtered = state.filterQuery.trim().length > 0;
-  elements.priorityCount.textContent = filtered
-    ? `${visible.priority.length}/${lists.priority.length}`
-    : lists.priority.length;
-  elements.normalCount.textContent = filtered
-    ? `${visible.normal.length}/${lists.normal.length}`
-    : lists.normal.length;
-  elements.blockedCount.textContent = filtered
-    ? `${visible.blocked.length}/${lists.blocked.length}`
-    : lists.blocked.length;
+  const filtered = isFiltering();
+  const countText = (column) =>
+    filtered ? `${visible[column].length}/${lists[column].length}` : lists[column].length;
+  for (const [column, label] of [
+    ["priority", elements.priorityCount],
+    ["normal", elements.normalCount],
+    ["blocked", elements.blockedCount],
+  ]) {
+    label.textContent = countText(column);
+  }
+  elements.switchPriorityCount.textContent = elements.priorityCount.textContent;
+  elements.switchNormalCount.textContent = elements.normalCount.textContent;
+  elements.switchBlockedCount.textContent = elements.blockedCount.textContent;
+
+  const notes = boardNotes();
+  elements.priorityNote.textContent = notes.priority;
+  elements.normalNote.textContent = notes.normal;
+  elements.normalNote.dataset.tone = notes.normalTone;
+  elements.blockedNote.textContent = notes.blocked;
+  updateBoardSwitch();
   updateStaleControls(lists.stale);
   elements.clearStaleBtn.disabled = lists.stale.size === 0;
   renderDashboardPanels();
@@ -1424,6 +1635,11 @@ function moveGame(name, targetColumn, beforeName = null) {
   if (targetColumn === COLUMNS.normal && sourceColumn === COLUMNS.normal) {
     renderBoards();
     return;
+  }
+
+  if (targetColumn !== sourceColumn && window.matchMedia("(max-width: 900px)").matches) {
+    // only one list is shown on a narrow screen, so the card would just vanish
+    showToast(`${name} moved to ${COLUMN_LABELS[targetColumn]}.`, "info", 2500);
   }
 
   scheduleSave();
@@ -1769,6 +1985,15 @@ function handleDragWheel() {
       updatePointerDropPlacement(latestDrag.clientX, latestDrag.clientY);
     }
   });
+}
+
+// "/" jumps to the campaign search from anywhere that is not already a text field.
+function handleSearchShortcut(event) {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest("input, textarea, select, [contenteditable='true']")) return;
+  event.preventDefault();
+  activateTab("campaigns");
+  elements.gameSearch.focus();
 }
 
 function handleDragKeydown(event) {
@@ -2617,6 +2842,33 @@ function attachHandlers() {
     state.filterQuery = event.target.value;
     renderBoards();
   });
+  elements.gameSearch.addEventListener("keydown", (event) => {
+    // Firefox does not clear a search field on Escape the way other browsers do.
+    if (event.key === "Escape" && elements.gameSearch.value) {
+      event.preventDefault();
+      elements.gameSearch.value = "";
+      state.filterQuery = "";
+      renderBoards();
+    }
+  });
+  for (const button of elements.showFilter.querySelectorAll("[data-filter]")) {
+    button.addEventListener("click", () => {
+      state.statusFilter = button.dataset.filter;
+      for (const other of elements.showFilter.querySelectorAll("[data-filter]")) {
+        const selected = other === button;
+        other.classList.toggle("active", selected);
+        other.setAttribute("aria-pressed", String(selected));
+      }
+      renderBoards();
+    });
+  }
+  for (const button of elements.boardSwitch.querySelectorAll("[data-board]")) {
+    button.addEventListener("click", () => {
+      state.mobileBoard = button.dataset.board;
+      updateBoardSwitch();
+    });
+  }
+  window.addEventListener("keydown", handleSearchShortcut);
 
   elements.refreshTrackerBtn.addEventListener("click", async () => {
     elements.refreshTrackerBtn.disabled = true;
