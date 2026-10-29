@@ -96,3 +96,11 @@
 - `management.sh` review fixes (2026-10-26): instance names are lowercase-only because Compose rejects uppercase `-p` project names; remove asks before `down`; `trap ':' INT` around `logs -f` so Ctrl+C returns to the menu (the old script exited with 130); the "All" loop runs compose with `</dev/null` so compose can't swallow the instance list; `read_env_value` strips `\r`; menu/pause `read` EOF exits instead of looping at full CPU; the port range starts at 8049 (8048 is the single-instance port); bash 4+ guard at the top (`${var,,}` and `declare -A`); `container_can_write` warns on Linux when a bind-mounted folder isn't owned by uid 1000 or world-writable.
 - `.gitattributes` forces `*.sh` to LF; the Windows checkout previously had CRLF `management.sh`, which fails on a Linux host as `env: 'bash\r'`.
 - Testing `management.sh` without Docker: put a stub `docker` script first on PATH (convert the scratch path with `cygpath -u`, since a `C:/` path breaks PATH). For Ctrl+C tests, feed input from a file, not a pipe, because the SIGINT also kills a piped producer in the same process group.
+
+## 2026-10-29
+- Upstream sync status: last merged `69a4ff9` (2026-10-27). Last known upstream tip `99d12fd` (2026-10-28, checked 2026-10-29). Everything through `99d12fd` is reviewed; the next review starts after `99d12fd` (`git log 99d12fd..upstream/master`).
+- Upstream sync ledger (`f693b0c..99d12fd`):
+  - Applied: `69a4ff9` (Chrome 156 user agents for WEB/MOBILE_WEB/SMARTBOX, Android app 31.8.0/3108006), taken verbatim.
+  - Adapted earlier: `3f6f0ef` (browser login via implicit grant) is covered by local `38254f9`, which reads a pasted redirect URL instead of driving zendriver. Its `chrome` -> `browser` key rename and the `client_info` move in `_AuthState._validate` are in too.
+  - Not applied (fork-inapplicable): `bedc0a0` (non-English translations only), `99d12fd` (`not_found` message for a missing zendriver browser; the fork launches no browser, and its `_browser_login` uses `FileNotFoundError` to mean the token file is not there yet).
+- Validation for `69a4ff9`: the staged diff matches upstream line for line, `constants` imports with all four `ClientType` user agents updated, and no `Chrome/153` or `android.app/25` strings remain anywhere in the repo.
