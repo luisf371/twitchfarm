@@ -174,7 +174,7 @@
         <section class="campaign-toolbar" aria-label="Campaign controls">
           <label class="search-control" for="gameSearch">
             <span>Search campaigns</span>
-            <input id="gameSearch" type="search" placeholder="Filter campaigns, games, and saved lists">
+            <input id="gameSearch" type="search" placeholder="Search games, campaigns and rewards (press /)">
           </label>
           <div class="setting-control">
             <div class="setting-label-row">
@@ -186,6 +186,14 @@
             </div>
             <select id="priorityMode"></select>
           </div>
+          <div class="setting-control">
+            <span class="field-label" id="showFilterLabel">Show</span>
+            <div class="segmented" id="showFilter" role="group" aria-labelledby="showFilterLabel">
+              <button class="segment active" type="button" data-filter="all" aria-pressed="true">All</button>
+              <button class="segment" type="button" data-filter="items" aria-pressed="false" title="Hide games that are fully mined or have ended">Items left</button>
+              <button class="segment" type="button" data-filter="soon" aria-pressed="false" title="Games with a campaign ending within 24 hours">Ending soon</button>
+            </div>
+          </div>
           <div class="toolbar-actions">
             <button class="button" type="button" data-refresh-drops>Refresh from Twitch</button>
             <button class="button danger ghost" id="clearStaleBtn" type="button">Clear Stale</button>
@@ -193,12 +201,19 @@
           </div>
         </section>
 
-        <section class="boards">
+        <div class="board-switch segmented" id="boardSwitch" role="group" aria-label="Choose a list">
+          <button class="segment active" type="button" data-board="priority" aria-pressed="true">Priority <span class="count" id="switchPriorityCount">0</span></button>
+          <button class="segment" type="button" data-board="normal" aria-pressed="false">Normal <span class="count" id="switchNormalCount">0</span></button>
+          <button class="segment" type="button" data-board="blocked" aria-pressed="false">Blocked <span class="count" id="switchBlockedCount">0</span></button>
+        </div>
+
+        <section class="boards" id="boards" data-mobile-board="priority">
           <div class="board" id="priorityBoard">
             <div class="board-head">
               <h2>Priority</h2>
               <span class="count" id="priorityCount">0</span>
             </div>
+            <p class="board-note" id="priorityNote"></p>
             <ul class="list" id="priorityList"></ul>
           </div>
           <div class="board" id="normalBoard">
@@ -206,6 +221,7 @@
               <h2>Normal</h2>
               <span class="count" id="normalCount">0</span>
             </div>
+            <p class="board-note" id="normalNote"></p>
             <ul class="list" id="normalList"></ul>
           </div>
           <div class="board" id="blockedBoard">
@@ -213,6 +229,7 @@
               <h2>Blocked</h2>
               <span class="count" id="blockedCount">0</span>
             </div>
+            <p class="board-note" id="blockedNote"></p>
             <ul class="list" id="blockedList"></ul>
           </div>
         </section>

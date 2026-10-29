@@ -538,6 +538,7 @@ a.button {
 }
 
 .stat-label,
+.field-label,
 label {
   display: block;
   color: var(--ink-muted);
@@ -1070,11 +1071,67 @@ label {
 
 .campaign-toolbar {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(210px, 0.34fr) auto;
+  grid-template-columns: minmax(240px, 1fr) minmax(200px, 0.4fr) auto;
   gap: 14px;
   align-items: end;
   padding: 16px;
   margin-bottom: 18px;
+}
+
+.campaign-toolbar .toolbar-actions {
+  grid-column: 1 / -1;
+}
+
+.campaign-toolbar .field-label {
+  margin-bottom: 6px;
+}
+
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.075);
+}
+
+.segment {
+  display: inline-flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.segment:hover {
+  color: var(--ink);
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.segment.active {
+  background: rgba(54, 200, 181, 0.18);
+  color: var(--accent);
+}
+
+.board-switch {
+  display: none;
+  margin-bottom: 14px;
 }
 
 .setting-control {
@@ -1236,6 +1293,29 @@ select:focus {
   border-bottom: 1px solid var(--line);
 }
 
+.board-note {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.board-note[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.list-empty {
+  padding: 18px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .count {
   min-width: 34px;
   border-radius: 8px;
@@ -1360,12 +1440,65 @@ select:focus {
   padding-right: 78px;
 }
 
+.item-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.game-art {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 48px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.item-info {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
 .item-row {
   display: flex;
   justify-content: space-between;
   gap: 12px;
   align-items: center;
   min-height: 26px;
+}
+
+.item-title {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.rank {
+  flex: 0 0 auto;
+  color: var(--accent-2);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.item-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.list-item.mining {
+  border-color: rgba(54, 200, 181, 0.45);
+  background: rgba(54, 200, 181, 0.07);
+}
+
+.list-item.done:not(.mining) {
+  opacity: 0.72;
 }
 
 .game-name {
@@ -1494,6 +1627,35 @@ select:focus {
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
+}
+
+.campaign-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.campaign-meta .linked {
+  color: var(--accent);
+}
+
+.campaign-meta .unlinked {
+  color: var(--warn);
+}
+
+.campaign-meta .channel-link {
+  font-size: 11px;
+}
+
+.campaign-skip {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--warn);
+  line-height: 1.45;
 }
 
 .campaign-name {
@@ -1920,7 +2082,25 @@ select:focus {
   }
 
   .board {
-    min-height: 420px;
+    min-height: 0;
+  }
+
+  .list {
+    min-height: 240px;
+  }
+
+  /* one list at a time; the switcher above picks which */
+  .board-switch {
+    display: flex;
+  }
+
+  .boards[data-mobile-board="priority"] #normalBoard,
+  .boards[data-mobile-board="priority"] #blockedBoard,
+  .boards[data-mobile-board="normal"] #priorityBoard,
+  .boards[data-mobile-board="normal"] #blockedBoard,
+  .boards[data-mobile-board="blocked"] #priorityBoard,
+  .boards[data-mobile-board="blocked"] #normalBoard {
+    display: none;
   }
 }
 
@@ -1942,6 +2122,15 @@ select:focus {
   .section-head.compact {
     align-items: center;
     flex-direction: row;
+  }
+
+  .campaign-toolbar .toolbar-actions {
+    flex-direction: row;
+  }
+
+  .campaign-toolbar .toolbar-actions .button {
+    flex: 1 1 140px;
+    width: auto;
   }
 
   .button {
