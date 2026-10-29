@@ -247,7 +247,35 @@
               <button class="button ghost" id="refreshLogsBtn" type="button">Refresh Logs</button>
             </div>
           </div>
-          <pre class="console-output" id="consoleOutput"></pre>
+          <div class="console-tools">
+            <label class="search-control" for="logFilter">
+              <span>Filter lines</span>
+              <input id="logFilter" type="search" placeholder="Text to look for" autocomplete="off">
+            </label>
+            <div class="setting-control">
+              <label for="logLevel">Level</label>
+              <select id="logLevel">
+                <option value="all">All levels</option>
+                <option value="info">Info and above</option>
+                <option value="warning">Warnings and errors</option>
+                <option value="error">Errors only</option>
+              </select>
+            </div>
+            <div class="setting-control">
+              <label for="logLimit">Lines</label>
+              <select id="logLimit">
+                <option value="100">Last 100</option>
+                <option value="250">Last 250</option>
+                <option value="500">Last 500</option>
+                <option value="1000">Last 1000</option>
+              </select>
+            </div>
+            <button class="button ghost" id="copyLogsBtn" type="button">Copy</button>
+          </div>
+          <div class="console-frame">
+            <div class="console-output" id="consoleOutput" role="log" aria-live="off" aria-label="Miner log" tabindex="0"></div>
+            <button class="button small jump-latest" id="jumpLatestBtn" type="button" hidden>Jump to latest</button>
+          </div>
         </section>
       </section>
 
@@ -264,6 +292,7 @@
               <span class="stat-label">Miner control</span>
               <h3>Apply saved changes</h3>
               <p id="minerControlMeta">Miner controls are ready.</p>
+              <p class="card-copy">Reload applies your lists and toggles without stopping the miner. Full Restart exits the process, so it only comes back under a restart policy such as Docker's.</p>
             </div>
             <div class="miner-actions">
               <button class="button ghost" id="reloadMinerBtn" type="button">Reload Miner</button>
@@ -276,7 +305,7 @@
               <span class="toggle-track" aria-hidden="true"></span>
               <span>
                 <span class="toggle-title">Mine all available games</span>
-                <span class="toggle-copy">Bypass account-link filtering for eligible campaigns.</span>
+                <span class="toggle-copy">Also mine games whose campaign your Twitch account is not linked to. Without this they are skipped.</span>
               </span>
             </label>
             <label class="toggle">
@@ -284,7 +313,7 @@
               <span class="toggle-track" aria-hidden="true"></span>
               <span>
                 <span class="toggle-title">Include badge and emote rewards</span>
-                <span class="toggle-copy">Allow cosmetic reward campaigns in the mining list.</span>
+                <span class="toggle-copy">Also mine campaigns that only give chat badges or emotes. Without this they are skipped.</span>
               </span>
             </label>
           </div>

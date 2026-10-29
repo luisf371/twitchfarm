@@ -1895,17 +1895,98 @@ select:focus {
   animation: console-pulse 1.8s ease-in-out infinite;
 }
 
+.console-tools {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(170px, 0.3fr) minmax(130px, 0.2fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin-top: 16px;
+}
+
+.console-frame {
+  position: relative;
+  margin-top: 14px;
+}
+
 .console-output {
   min-height: 360px;
   max-height: 64vh;
   overflow: auto;
-  margin: 16px 0 0;
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #07080a;
   color: #d8fae7;
   font: 12px/1.55 "Cascadia Mono", "Consolas", monospace;
+}
+
+.console-output:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.jump-latest {
+  position: absolute;
+  right: 22px;
+  bottom: 14px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.log-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.log-time {
+  color: #6c7783;
+}
+
+.log-level {
+  display: inline-block;
+  min-width: 8ch;
+  font-weight: 700;
+}
+
+.log-line.continued {
+  padding-left: 4ch;
+  color: #9aa7b2;
+}
+
+.log-line.level-debug,
+.log-line.level-call {
+  color: #7d8894;
+}
+
+.log-line.level-debug .log-level,
+.log-line.level-call .log-level {
+  color: #6c7783;
+}
+
+.log-line.level-info .log-level {
+  color: var(--accent);
+}
+
+.log-line.level-warning {
+  color: #f3d9a8;
+}
+
+.log-line.level-warning .log-level {
+  color: var(--warn);
+}
+
+.log-line.level-error,
+.log-line.level-critical {
+  color: #ffc4be;
+}
+
+.log-line.level-error .log-level,
+.log-line.level-critical .log-level {
+  color: var(--danger);
+}
+
+.log-empty {
+  color: var(--ink-muted);
+  font: 13px/1.5 "Outfit", "Segoe UI", sans-serif;
   white-space: pre-wrap;
 }
 
@@ -2045,9 +2126,16 @@ select:focus {
     min-width: 0;
   }
 
-  .dashboard-layout,
-  .campaign-toolbar {
+  .dashboard-layout {
     grid-template-columns: 1fr;
+  }
+
+  .campaign-toolbar {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .campaign-toolbar .search-control {
+    grid-column: 1 / -1;
   }
 
   /* One column: interleave so stats and the queue come before a long claims list. */
@@ -2077,7 +2165,8 @@ select:focus {
 
   .boards,
   .settings-grid,
-  .current-drop {
+  .current-drop,
+  .console-tools {
     grid-template-columns: 1fr;
   }
 
@@ -2122,6 +2211,10 @@ select:focus {
   .section-head.compact {
     align-items: center;
     flex-direction: row;
+  }
+
+  .campaign-toolbar {
+    grid-template-columns: 1fr;
   }
 
   .campaign-toolbar .toolbar-actions {
