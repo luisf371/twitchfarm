@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Twitch Drops Control</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101114'/%3E%3Cpath d='M16 5c4 6 8 9.5 8 14a8 8 0 0 1-16 0c0-4.5 4-8 8-14z' fill='%2336c8b5'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -24,7 +25,19 @@
         <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
       <div class="topbar-status">
-        <span class="status" id="saveStatus">Idle</span>
+        <a class="account-pill" id="accountPill" data-state="checking" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="accountText">Checking login...</span>
+        </a>
+        <span class="status-pill" id="saveStatus" data-tone="idle" role="status" aria-live="polite">Idle</span>
+      </div>
+      <div class="apply-banner" id="applyBanner" role="status" hidden>
+        <span class="notice-dot" aria-hidden="true"></span>
+        <p id="applyBannerText">Saved changes are waiting for the miner.</p>
+        <div class="apply-banner-actions">
+          <button class="button small" id="bannerReloadBtn" type="button">Reload Miner</button>
+          <button class="button small restart" id="bannerRestartBtn" type="button" hidden>Full Restart</button>
+        </div>
       </div>
     </header>
 
@@ -32,23 +45,34 @@
       <section class="tab-panel active" id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" data-panel="dashboard">
         <section class="dashboard-layout">
           <div class="dashboard-main">
-            <section class="tracker-panel">
-              <div class="section-head">
-                <div>
-                  <h2>Current Progress</h2>
-                  <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
-                  <div class="auth-status">
-                    <span id="authStatus">Checking login...</span>
-                    <a id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Login</a>
-                  </div>
-                  <form class="login-paste" id="loginForm" hidden>
+            <section class="login-card" id="loginCard" aria-labelledby="loginTitle" hidden>
+              <div>
+                <h2 id="loginTitle">Connect your Twitch account</h2>
+                <p class="card-copy" id="loginReason">The miner needs a Twitch login to see and claim drops.</p>
+              </div>
+              <ol class="login-steps">
+                <li>
+                  <a class="button ghost" id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Open Twitch login</a>
+                  <span>Sign in there. The page may look empty afterwards, that is fine.</span>
+                </li>
+                <li>
+                  <form class="login-paste" id="loginForm">
                     <label class="search-control" for="loginUrl">
-                      <span>Log in with the link above, then paste the URL you land on</span>
+                      <span>Paste the address of the page you land on</span>
                       <input id="loginUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://www.twitch.tv/#access_token=..." required>
                     </label>
                     <button class="button" id="loginSubmitBtn" type="submit">Send login</button>
                     <span class="refresh-meta" id="loginMeta" role="status" aria-live="polite"></span>
                   </form>
+                </li>
+              </ol>
+            </section>
+
+            <section class="tracker-panel">
+              <div class="section-head">
+                <div>
+                  <h2>Current Progress</h2>
+                  <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
                 </div>
                 <div class="actions">
                   <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch Inventory</a>
@@ -200,13 +224,6 @@
               <button class="button restart" id="restartMinerBtn" type="button">Full Restart</button>
             </div>
           </section>
-          <div class="apply-notice" id="applyNotice" hidden>
-            <span class="notice-dot" aria-hidden="true"></span>
-            <div>
-              <h3 id="applyNoticeTitle">Apply pending</h3>
-              <p id="applyNoticeText">Saved settings are waiting for the miner.</p>
-            </div>
-          </div>
           <div class="settings-grid">
             <label class="toggle">
               <input type="checkbox" id="mineAll">
@@ -230,6 +247,8 @@
       </section>
     </main>
   </div>
+
+  <div class="toast-region" id="toastRegion" role="region" aria-label="Notifications"></div>
 
   <script src="/static/app.js"></script>
 </body>

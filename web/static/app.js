@@ -28,14 +28,21 @@ const state = {
     reload_keys: [],
     restart_keys: [],
     updated_at: null,
+    action_pending: null,
   },
   minerStatusTimer: null,
   minerActionInFlight: false,
+  minerWaitLabel: null,
+  minerNote: "",
+  auth: null,
+  trackerReconnecting: false,
   filterQuery: "",
   activeTab: "dashboard",
   draggedName: null,
   dragPlacement: null,
   pointerDrag: null,
+  boardsDirty: false,
+  animateBoards: true,
   expandedGames: new Set(),
 };
 
@@ -111,8 +118,11 @@ const elements = {
   currentProgressBar: document.getElementById("currentProgressBar"),
   claimCount: document.getElementById("claimCount"),
   claimList: document.getElementById("claimList"),
-  authStatus: document.getElementById("authStatus"),
+  accountPill: document.getElementById("accountPill"),
+  accountText: document.getElementById("accountText"),
   authLink: document.getElementById("authLink"),
+  loginCard: document.getElementById("loginCard"),
+  loginReason: document.getElementById("loginReason"),
   loginForm: document.getElementById("loginForm"),
   loginUrl: document.getElementById("loginUrl"),
   loginSubmitBtn: document.getElementById("loginSubmitBtn"),
@@ -127,13 +137,53 @@ const elements = {
   reloadMinerBtn: document.getElementById("reloadMinerBtn"),
   restartMinerBtn: document.getElementById("restartMinerBtn"),
   minerControlMeta: document.getElementById("minerControlMeta"),
-  applyNotice: document.getElementById("applyNotice"),
-  applyNoticeTitle: document.getElementById("applyNoticeTitle"),
-  applyNoticeText: document.getElementById("applyNoticeText"),
+  applyBanner: document.getElementById("applyBanner"),
+  applyBannerText: document.getElementById("applyBannerText"),
+  bannerReloadBtn: document.getElementById("bannerReloadBtn"),
+  bannerRestartBtn: document.getElementById("bannerRestartBtn"),
+  toastRegion: document.getElementById("toastRegion"),
 };
 
-function setStatus(message) {
+const BASE_TITLE = "Twitch Drops Control";
+const MAX_TOASTS = 4;
+const TICK_MS = 30000;
+const AUTH_RECHECK_MS = 10 * 60000;
+const SOON_MS = 24 * 3600000;
+// Progress arrives about once a minute while mining; much longer than this
+// without an update means the miner is idle, switching channels or not running.
+const TRACKER_STALE_MS = 6 * 60000;
+
+// tone: idle | busy | ok | warn | error. Errors also raise a toast, since the
+// status pill alone is easy to miss while working further down a list.
+function setStatus(message, tone = "idle") {
   elements.saveStatus.textContent = message;
+  elements.saveStatus.title = message;
+  elements.saveStatus.dataset.tone = tone;
+  if (tone === "error") {
+    showToast(message, "error", 10000);
+  }
+}
+
+function showToast(message, tone = "info", timeoutMs = 6000) {
+  const toast = document.createElement("div");
+  toast.className = `toast ${tone}`;
+  const text = document.createElement("span");
+  text.textContent = message;
+  const close = document.createElement("button");
+  close.className = "toast-close";
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "Dismiss notification");
+  const dismiss = () => toast.remove();
+  close.addEventListener("click", dismiss);
+  toast.append(text, close);
+  elements.toastRegion.appendChild(toast);
+  while (elements.toastRegion.children.length > MAX_TOASTS) {
+    elements.toastRegion.firstElementChild.remove();
+  }
+  if (timeoutMs > 0) {
+    setTimeout(dismiss, timeoutMs);
+  }
 }
 
 function setRefreshButtonsDisabled(disabled) {
@@ -143,8 +193,18 @@ function setRefreshButtonsDisabled(disabled) {
 }
 
 function setMinerControlsDisabled(disabled) {
-  elements.reloadMinerBtn.disabled = disabled;
-  elements.restartMinerBtn.disabled = disabled;
+  for (const button of [
+    elements.reloadMinerBtn,
+    elements.restartMinerBtn,
+    elements.bannerReloadBtn,
+    elements.bannerRestartBtn,
+  ]) {
+    button.disabled = disabled;
+  }
+}
+
+function minerActionLabel(action) {
+  return action === "restart" ? "Full restart" : "Reload";
 }
 
 function formatSettingKeys(keys) {
@@ -167,32 +227,46 @@ function pendingApplyStatusMessage(status = state.minerStatus) {
   return null;
 }
 
+// Amber while saved changes still wait for the miner, otherwise the given resting message.
+function setPendingApplyStatus(restingMessage) {
+  const pending = pendingApplyStatusMessage();
+  setStatus(pending || restingMessage, pending ? "warn" : restingMessage === "Idle" ? "idle" : "ok");
+}
+
 function renderMinerStatus() {
   const status = state.minerStatus || {};
   const reloadRequired = Boolean(status.reload_required);
   const restartRequired = Boolean(status.restart_required);
   const applyRequired = reloadRequired || restartRequired;
-  elements.applyNotice.hidden = !applyRequired;
+  const waitLabel =
+    state.minerWaitLabel ||
+    (status.action_pending ? minerActionLabel(status.action_pending) : null);
 
-  if (applyRequired) {
-    const reloadKeys = formatSettingKeys(status.reload_keys || []);
+  // The banner sits in the sticky header so a pending change is visible, and
+  // can be applied, from whichever tab the edit was made on.
+  elements.applyBanner.hidden = !(applyRequired || waitLabel);
+  elements.bannerRestartBtn.hidden = !restartRequired;
+  if (waitLabel) {
+    elements.applyBannerText.textContent = `${waitLabel} requested. Waiting for the miner...`;
+  } else if (restartRequired) {
     const restartKeys = formatSettingKeys(status.restart_keys || []);
-    elements.applyNoticeTitle.textContent = restartRequired
-      ? "Full restart required"
-      : "Reload required";
-    elements.applyNoticeText.textContent = restartRequired
-      ? `Saved changes for ${restartKeys} need a full miner restart.`
-      : `Saved changes for ${reloadKeys} are waiting for the miner.`;
+    elements.applyBannerText.textContent =
+      `Saved changes for ${restartKeys} need a full miner restart.`;
+  } else if (reloadRequired) {
+    const reloadKeys = formatSettingKeys(status.reload_keys || []);
+    elements.applyBannerText.textContent =
+      `Saved changes for ${reloadKeys} are not applied yet. Reload the miner to use them.`;
   }
+  setMinerControlsDisabled(state.minerActionInFlight || Boolean(waitLabel));
 
-  if (state.minerActionInFlight) return;
-
-  if (applyRequired) {
+  if (waitLabel) {
+    elements.minerControlMeta.textContent = `${waitLabel} requested. Waiting for the miner...`;
+  } else if (applyRequired) {
     elements.minerControlMeta.textContent = restartRequired
       ? "A full restart is pending for saved settings."
       : "A reload is pending for saved settings.";
   } else {
-    elements.minerControlMeta.textContent = "Miner controls are ready.";
+    elements.minerControlMeta.textContent = state.minerNote || "Miner controls are ready.";
   }
 }
 
@@ -209,45 +283,72 @@ function stopMinerStatusPolling() {
   }
 }
 
+function finishMinerWait(note, tone) {
+  stopMinerStatusPolling();
+  state.minerWaitLabel = null;
+  state.minerNote = note;
+  setStatus(note, tone);
+  if (tone === "ok") {
+    showToast(note, "ok");
+  }
+  renderMinerStatus();
+}
+
+// The miner clears the queued action when it picks it up and the pending-apply
+// flags when it finishes starting, so both must be gone before it counts as applied.
 function startMinerStatusPolling(label) {
   stopMinerStatusPolling();
+  state.minerWaitLabel = label;
+  renderMinerStatus();
+  setStatus(`${label} requested...`, "busy");
   let attempts = 0;
   state.minerStatusTimer = setInterval(async () => {
     attempts += 1;
     try {
       const status = await loadMinerStatus();
-      if (!status.reload_required && !status.restart_required) {
-        stopMinerStatusPolling();
-        elements.minerControlMeta.textContent = `${label} applied.`;
+      const waiting =
+        status.action_pending || status.reload_required || status.restart_required;
+      if (!waiting) {
+        finishMinerWait(`${label} applied.`, "ok");
       } else if (attempts >= 45) {
-        stopMinerStatusPolling();
-        elements.minerControlMeta.textContent = `${label} is still pending.`;
+        finishMinerWait(
+          status.action_pending
+            ? `${label} was not picked up. Is the miner running?`
+            : `${label} is still pending.`,
+          "warn"
+        );
       }
     } catch (error) {
       if (attempts >= 45) {
-        stopMinerStatusPolling();
-        elements.minerControlMeta.textContent = `Status check failed: ${error.message}`;
+        finishMinerWait(`Status check failed: ${error.message}`, "error");
       }
     }
   }, 2000);
 }
 
 async function queueMinerAction(action) {
-  const label = action === "reload" ? "Reload" : "Full restart";
+  const label = minerActionLabel(action);
+  if (
+    action === "restart" &&
+    !window.confirm(
+      "Full Restart makes the miner process exit. It only comes back if something " +
+        "restarts it, such as the restart policy in the bundled Docker compose files. Continue?"
+    )
+  ) {
+    return;
+  }
   state.minerActionInFlight = true;
-  setMinerControlsDisabled(true);
-  elements.minerControlMeta.textContent = `${label} queued...`;
-  setStatus(`${label} queued...`);
+  state.minerNote = "";
+  renderMinerStatus();
+  setStatus(`${label} queued...`, "busy");
   try {
     await fetchJson(`/api/miner/${action}`, { method: "POST" });
-    elements.minerControlMeta.textContent = `${label} requested. Waiting for miner...`;
     startMinerStatusPolling(label);
   } catch (error) {
-    elements.minerControlMeta.textContent = `${label} failed: ${error.message}`;
-    setStatus(`${label} failed: ${error.message}`);
+    state.minerNote = `${label} failed: ${error.message}`;
+    setStatus(state.minerNote, "error");
   } finally {
     state.minerActionInFlight = false;
-    setMinerControlsDisabled(false);
     renderMinerStatus();
   }
 }
@@ -282,6 +383,61 @@ function formatRelativeTime(date) {
   if (hours > 0) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   if (minutes > 0) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
   return "just now";
+}
+
+function formatTimeLeft(ms) {
+  const minutes = Math.max(Math.ceil(ms / 60000), 0);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+
+  if (days >= 2) return `${days}d`;
+  if (hours >= 10) return `${hours}h`;
+  if (hours >= 1) return `${hours}h ${minutes % 60}m`;
+  return `${minutes}m`;
+}
+
+// Elements carrying data-ago / data-until keep their text current on the
+// periodic tick instead of freezing at whatever it said when they were drawn.
+function updateTimeLabel(el) {
+  if (el.dataset.ago) {
+    const date = new Date(el.dataset.ago);
+    if (!Number.isNaN(date.getTime())) {
+      el.textContent = formatRelativeTime(date);
+    }
+  }
+  if (el.dataset.until) {
+    const left = new Date(el.dataset.until).getTime() - Date.now();
+    if (Number.isNaN(left)) return;
+    el.textContent =
+      left > 0
+        ? `${el.dataset.untilPrefix || ""}${formatTimeLeft(left)}`
+        : el.dataset.untilDone || "Ended";
+    el.classList.toggle("soon", left > 0 && left < SOON_MS);
+  }
+}
+
+function refreshTimeLabels(root = document) {
+  for (const el of root.querySelectorAll("[data-ago], [data-until]")) {
+    updateTimeLabel(el);
+  }
+}
+
+function createAgoLabel(iso, className = "") {
+  const span = document.createElement("span");
+  span.className = className;
+  span.dataset.ago = iso;
+  updateTimeLabel(span);
+  return span;
+}
+
+function createUntilLabel(iso, { prefix = "", done = "Ended", className = "" } = {}) {
+  const span = document.createElement("span");
+  span.className = className;
+  span.dataset.until = iso;
+  span.dataset.untilPrefix = prefix;
+  span.dataset.untilDone = done;
+  updateTimeLabel(span);
+  return span;
 }
 
 function updateRefreshMeta() {
@@ -357,13 +513,13 @@ async function loadDrops() {
 
 async function refreshDrops() {
   setRefreshButtonsDisabled(true);
-  setStatus("Refreshing Twitch...");
+  setStatus("Refreshing Twitch...", "busy");
   try {
     const job = await fetchJson("/api/drops/refresh", { method: "POST" });
     updateRefreshJob(job);
     pollRefreshJob(job.token);
   } catch (error) {
-    setStatus(`Refresh failed: ${error.message}`);
+    setStatus(`Refresh failed: ${error.message}`, "error");
     setRefreshButtonsDisabled(false);
   }
 }
@@ -383,19 +539,23 @@ function updateRefreshJob(job) {
       applyDropsData(job.cache);
       renderBoards();
     }
-    setStatus("Refresh complete");
+    setStatus("Refresh complete", "ok");
+    showToast(
+      `Campaign data refreshed: ${state.campaigns.length} campaigns across ${state.games.length} games.`,
+      "ok"
+    );
     setRefreshButtonsDisabled(false);
     return;
   }
 
   if (job.status === "failed") {
-    setStatus(`Refresh failed: ${job.error || "unknown error"}`);
+    setStatus(`Refresh failed: ${job.error || "unknown error"}`, "error");
     setRefreshButtonsDisabled(false);
     return;
   }
 
   setRefreshButtonsDisabled(true);
-  setStatus(refreshProgressText(job));
+  setStatus(refreshProgressText(job), "busy");
 }
 
 function pollRefreshJob(token) {
@@ -416,7 +576,7 @@ function pollRefreshJob(token) {
       clearInterval(state.refreshJobTimer);
       state.refreshJobTimer = null;
       setRefreshButtonsDisabled(false);
-      setStatus(`Refresh status failed: ${error.message}`);
+      setStatus(`Refresh status failed: ${error.message}`, "error");
     }
   }, 1000);
 }
@@ -772,7 +932,10 @@ function renderList(listEl, items, controls, column, options = {}) {
     li.draggable = false;
     li.dataset.name = name;
     li.dataset.column = column;
-    li.style.animationDelay = `${Math.min(index * 20, 300)}ms`;
+    if (options.animate) {
+      li.classList.add("enter");
+      li.style.animationDelay = `${Math.min(index * 20, 300)}ms`;
+    }
     li.addEventListener("dragstart", handleDragStart);
     li.addEventListener("dragend", handleDragEnd);
     li.addEventListener("pointerdown", handleDragPointerDown);
@@ -834,12 +997,20 @@ function renderList(listEl, items, controls, column, options = {}) {
 }
 
 function renderBoards() {
+  if (state.pointerDrag?.active) {
+    // Rebuilding the lists mid-drag would detach the card being dragged.
+    state.boardsDirty = true;
+    return;
+  }
+  state.boardsDirty = false;
+
   const lists = normalizeLists();
   const visible = {
     priority: lists.priority.filter(matchesGameSearch),
     normal: lists.normal.filter(matchesGameSearch),
     blocked: lists.blocked.filter(matchesGameSearch),
   };
+  const animate = state.animateBoards;
 
   renderList(
     elements.priorityList,
@@ -849,7 +1020,7 @@ function renderBoards() {
       { label: "Block", style: "warn", action: moveToBlocked },
     ],
     COLUMNS.priority,
-    { withReorder: true, stale: lists.stale }
+    { withReorder: true, stale: lists.stale, animate }
   );
 
   renderList(
@@ -860,7 +1031,7 @@ function renderBoards() {
       { label: "Block", style: "warn", action: moveToBlocked },
     ],
     COLUMNS.normal,
-    { stale: lists.stale }
+    { stale: lists.stale, animate }
   );
 
   renderList(
@@ -871,8 +1042,13 @@ function renderBoards() {
       { label: "Normal", style: "secondary", action: moveToNormal },
     ],
     COLUMNS.blocked,
-    { stale: lists.stale }
+    { stale: lists.stale, animate }
   );
+
+  // Cards ease in once when they first appear; later redraws must stay still.
+  if (animate && visible.priority.length + visible.normal.length + visible.blocked.length > 0) {
+    state.animateBoards = false;
+  }
 
   const filtered = state.filterQuery.trim().length > 0;
   elements.priorityCount.textContent = filtered
@@ -1193,6 +1369,9 @@ function clearPointerDrag() {
   state.draggedName = null;
   state.dragPlacement = null;
   clearDropIndicators();
+  if (state.boardsDirty) {
+    renderBoards();
+  }
 }
 
 function finishPointerDrag(event, { commit }) {
@@ -1434,7 +1613,7 @@ function handleTabKeydown(event) {
 
 function scheduleSave() {
   state.settingsRevision += 1;
-  setStatus("Saving...");
+  setStatus("Saving...", "busy");
   if (state.saveTimer) {
     clearTimeout(state.saveTimer);
   }
@@ -1456,7 +1635,7 @@ async function saveNormalOrder() {
       body: JSON.stringify({ normal_order: state.normalOrder.slice() }),
     });
   } catch (error) {
-    setStatus(`List order save failed: ${error.message}`);
+    setStatus(`List order save failed: ${error.message}`, "error");
   }
 }
 
@@ -1489,10 +1668,10 @@ async function saveSettings() {
         exclude: payload.exclude,
       };
       await loadMinerStatus();
-      setStatus(pendingApplyStatusMessage() || "Saved.");
+      setPendingApplyStatus("Saved.");
     }
   } catch (error) {
-    setStatus(`Save failed: ${error.message}`);
+    setStatus(`Save failed: ${error.message}`, "error");
   } finally {
     state.saveInFlight = false;
     if (state.saveQueued) {
@@ -1506,6 +1685,56 @@ function latestTrackerTime(tracker) {
   if (tracker.current?.updated_at) return tracker.current.updated_at;
   const claims = tracker.claims || [];
   return claims.length ? claims[claims.length - 1].claimed_at : null;
+}
+
+// idle: nothing being mined; claimed: the last event was a claim; mining: fresh
+// progress; stalled: progress exists but has stopped arriving.
+function trackerState(tracker = state.tracker) {
+  const current = tracker?.current;
+  if (!current) return "idle";
+  if (current.status === "claimed") return "claimed";
+  const updated = new Date(current.updated_at).getTime();
+  if (Number.isNaN(updated)) return "mining";
+  return Date.now() - updated > TRACKER_STALE_MS ? "stalled" : "mining";
+}
+
+function updateTrackerMeta() {
+  if (state.trackerReconnecting) {
+    elements.trackerUpdated.textContent = "Live tracker reconnecting...";
+    return;
+  }
+  const latest = latestTrackerTime(state.tracker || { current: null, claims: [] });
+  const date = latest ? new Date(latest) : null;
+  elements.trackerUpdated.textContent =
+    date && !Number.isNaN(date.getTime())
+      ? `Last update: ${formatTrackerDate(latest)} (${formatRelativeTime(date)})`
+      : `Last update: ${formatTrackerDate(latest)}`;
+}
+
+function trackerBoardKey(tracker) {
+  const claims = tracker?.claims || [];
+  return [
+    claims.length,
+    claims[claims.length - 1]?.event_id,
+    tracker?.current?.drop?.id,
+    tracker?.current?.game?.name,
+    trackerState(tracker),
+  ].join("|");
+}
+
+function updateDocumentTitle() {
+  const current = state.tracker?.current;
+  if (current && trackerState() === "mining") {
+    const percent = Math.round((current.progress?.percent || 0) * 100);
+    document.title = `${percent}% ${rewardText(current)} - ${BASE_TITLE}`;
+  } else {
+    document.title = BASE_TITLE;
+  }
+}
+
+function safeHttpUrl(value) {
+  const text = String(value || "");
+  return /^https?:\/\//i.test(text) ? text : "";
 }
 
 function formatTrackerDate(value) {
@@ -1527,7 +1756,7 @@ function formatClaimTimestamp(value) {
 
 function channelUrl(channel) {
   if (!channel) return "";
-  if (channel.url) return String(channel.url);
+  if (channel.url) return safeHttpUrl(channel.url);
   const login = channel.login || channel.name;
   if (!login) return "";
   return `https://www.twitch.tv/${encodeURIComponent(String(login).toLowerCase())}`;
@@ -1604,8 +1833,8 @@ function createRewardContent(entry) {
 function renderTracker() {
   const tracker = state.tracker || { current: null, claims: [] };
   const current = tracker.current;
-  elements.trackerUpdated.textContent =
-    `Last update: ${formatTrackerDate(latestTrackerTime(tracker))}`;
+  updateTrackerMeta();
+  updateDocumentTitle();
 
   if (current) {
     const currentMinutes = current.progress?.current_minutes || 0;
@@ -1679,7 +1908,7 @@ async function loadDropTracker() {
 
 function connectTrackerStream() {
   if (!window.EventSource) {
-    setStatus("Live tracker stream unavailable in this browser.");
+    setStatus("Live tracker stream unavailable in this browser.", "warn");
     return;
   }
 
@@ -1690,15 +1919,22 @@ function connectTrackerStream() {
   state.trackerStream = new EventSource("/api/drop-tracker/stream");
   state.trackerStream.onmessage = (event) => {
     try {
+      const previous = state.tracker;
       state.tracker = JSON.parse(event.data);
+      state.trackerReconnecting = false;
       renderTracker();
-      renderBoards();
+      // Progress ticks arrive every minute; only rebuild the boards when a
+      // claim or the mined game changed, so cards do not flicker or lose a drag.
+      if (trackerBoardKey(previous) !== trackerBoardKey(state.tracker)) {
+        renderBoards();
+      }
     } catch (error) {
-      setStatus(`Tracker stream parse failed: ${error.message}`);
+      setStatus(`Tracker stream parse failed: ${error.message}`, "error");
     }
   };
   state.trackerStream.onerror = () => {
-    elements.trackerUpdated.textContent = "Live tracker reconnecting...";
+    state.trackerReconnecting = true;
+    updateTrackerMeta();
   };
 }
 
@@ -1749,19 +1985,54 @@ function stopLogUpdates() {
   setConsoleLive(false);
 }
 
-function renderAuth(data) {
-  elements.loginForm.hidden = Boolean(data.authenticated);
-  if (data.authenticated) {
-    const login = data.login || data.user_id || "Twitch user";
-    elements.authStatus.textContent = `Logged in as ${login}`;
-    elements.authLink.textContent = "Profile";
-    elements.authLink.href = data.login_url || "https://www.twitch.tv";
-    return;
-  }
+const DEFAULT_LOGIN_REASON = "The miner needs a Twitch login to see and claim drops.";
 
-  elements.authStatus.textContent = data.message || "No saved miner login";
-  elements.authLink.textContent = "Login";
+function renderAuth(data) {
+  state.auth = data;
+  const authenticated = Boolean(data.authenticated);
+  // The check itself can fail (Twitch unreachable); that is not the same as being logged out.
+  const unknown = !authenticated && Boolean(data.check_failed);
+  elements.loginCard.hidden = authenticated || unknown;
   elements.authLink.href = data.login_url || "https://www.twitch.tv/login";
+
+  const pill = elements.accountPill;
+  if (authenticated) {
+    const login = data.login || data.user_id || "Twitch user";
+    pill.dataset.state = "ok";
+    pill.href = data.login_url || "https://www.twitch.tv";
+    pill.target = "_blank";
+    pill.title = `Logged in as ${login}. Open your Twitch profile.`;
+    elements.accountText.textContent = login;
+  } else if (unknown) {
+    pill.dataset.state = "unknown";
+    pill.href = "#";
+    pill.removeAttribute("target");
+    pill.title = data.message || "Login check failed. Click to retry.";
+    elements.accountText.textContent = "Login check failed";
+  } else {
+    pill.dataset.state = "out";
+    pill.href = "#loginCard";
+    pill.removeAttribute("target");
+    pill.title = "Open the login steps";
+    elements.accountText.textContent = "Not logged in";
+    const message = data.message && data.message !== "Not logged in." ? data.message : "";
+    elements.loginReason.textContent = message
+      ? `${message} Log in again to keep mining.`
+      : DEFAULT_LOGIN_REASON;
+  }
+}
+
+function handleAccountPillClick(event) {
+  const kind = elements.accountPill.dataset.state;
+  if (kind === "ok") return;
+  event.preventDefault();
+  if (kind === "out") {
+    activateTab("dashboard");
+    elements.loginCard.scrollIntoView({ behavior: "smooth", block: "center" });
+    elements.loginUrl.focus({ preventScroll: true });
+  } else if (kind === "unknown") {
+    loadAuth();
+  }
 }
 
 async function submitLogin(event) {
@@ -1780,7 +2051,10 @@ async function submitLogin(event) {
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       await loadAuth();
-      if (elements.loginForm.hidden) return;
+      if (state.auth?.authenticated) {
+        showToast(`Logged in as ${state.auth.login || "your account"}.`, "ok");
+        return;
+      }
     }
     elements.loginMeta.textContent = "The miner has not logged in yet. Check the Console tab.";
   } catch (error) {
@@ -1796,6 +2070,7 @@ async function loadAuth() {
   } catch (error) {
     renderAuth({
       authenticated: false,
+      check_failed: true,
       message: `Login check failed: ${error.message}`,
       login_url: "https://www.twitch.tv/login",
     });
@@ -1803,7 +2078,7 @@ async function loadAuth() {
 }
 
 async function refreshAll() {
-  setStatus("Loading settings...");
+  setStatus("Loading settings...", "busy");
   let settingsError = null;
   let dropsError = null;
   let trackerError = null;
@@ -1816,7 +2091,7 @@ async function refreshAll() {
   buildSettingsControls();
   renderBoards();
 
-  setStatus("Loading cached Twitch data...");
+  setStatus("Loading cached Twitch data...", "busy");
   try {
     await loadDrops();
   } catch (error) {
@@ -1833,21 +2108,25 @@ async function refreshAll() {
   }
 
   try {
-    await loadMinerStatus();
+    const status = await loadMinerStatus();
+    if (status.action_pending) {
+      // A reload or restart was queued before this page was opened.
+      startMinerStatusPolling(minerActionLabel(status.action_pending));
+    }
   } catch (error) {
     minerStatusError = error;
   }
 
   if (settingsError) {
-    setStatus(`Settings load failed: ${settingsError.message}`);
+    setStatus(`Settings load failed: ${settingsError.message}`, "error");
   } else if (dropsError) {
-    setStatus(`Cached drops load failed: ${dropsError.message}`);
+    setStatus(`Cached drops load failed: ${dropsError.message}`, "error");
   } else if (trackerError) {
-    setStatus(`Drop tracker load failed: ${trackerError.message}`);
+    setStatus(`Drop tracker load failed: ${trackerError.message}`, "error");
   } else if (minerStatusError) {
-    setStatus(`Miner status load failed: ${minerStatusError.message}`);
+    setStatus(`Miner status load failed: ${minerStatusError.message}`, "error");
   } else {
-    setStatus(pendingApplyStatusMessage() || "Idle");
+    setPendingApplyStatus("Idle");
   }
 }
 
@@ -1875,6 +2154,9 @@ function attachHandlers() {
 
   elements.reloadMinerBtn.addEventListener("click", () => queueMinerAction("reload"));
   elements.restartMinerBtn.addEventListener("click", () => queueMinerAction("restart"));
+  elements.bannerReloadBtn.addEventListener("click", () => queueMinerAction("reload"));
+  elements.bannerRestartBtn.addEventListener("click", () => queueMinerAction("restart"));
+  elements.accountPill.addEventListener("click", handleAccountPillClick);
 
   for (const button of elements.refreshButtons) {
     button.addEventListener("click", refreshDrops);
@@ -1891,7 +2173,7 @@ function attachHandlers() {
     try {
       await loadDropTracker();
     } catch (error) {
-      setStatus(`Drop tracker refresh failed: ${error.message}`);
+      setStatus(`Drop tracker refresh failed: ${error.message}`, "error");
     } finally {
       elements.refreshTrackerBtn.disabled = false;
     }
@@ -1907,7 +2189,19 @@ function attachHandlers() {
   attachDropTarget(elements.blockedList);
 }
 
+function tick() {
+  updateRefreshMeta();
+  updateTrackerMeta();
+  updateDocumentTitle();
+  refreshTimeLabels();
+}
+
 attachHandlers();
 restoreActiveTab();
 refreshAll();
 connectTrackerStream();
+setInterval(tick, TICK_MS);
+// A saved token can expire or be revoked while the page stays open.
+setInterval(() => {
+  if (!document.hidden) loadAuth();
+}, AUTH_RECHECK_MS);
