@@ -68,10 +68,21 @@
               </ol>
             </section>
 
+            <section class="setup-card" id="setupCard" aria-labelledby="setupTitle" hidden>
+              <div>
+                <h2 id="setupTitle">Get started</h2>
+                <p class="card-copy">Two steps until the miner knows what to farm.</p>
+              </div>
+              <ol class="setup-steps" id="setupSteps"></ol>
+            </section>
+
             <section class="tracker-panel">
               <div class="section-head">
                 <div>
-                  <h2>Current Progress</h2>
+                  <div class="title-row">
+                    <h2>Current Progress</h2>
+                    <span class="state-chip" id="trackerChip" data-state="idle">Idle</span>
+                  </div>
                   <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
                 </div>
                 <div class="actions">
@@ -82,9 +93,12 @@
 
               <div class="current-drop" id="currentDropPanel">
                 <div class="current-copy">
-                  <span class="stat-label">Current item</span>
-                  <h3 id="currentDropName">No active drop</h3>
-                  <p id="currentDropContext">Waiting for miner progress.</p>
+                  <img class="reward-thumb large" id="currentDropImage" alt="" referrerpolicy="no-referrer" hidden>
+                  <div>
+                    <span class="stat-label">Current item</span>
+                    <h3 id="currentDropName">No active drop</h3>
+                    <p id="currentDropContext">Waiting for miner progress.</p>
+                  </div>
                 </div>
                 <div class="progress-block">
                   <div class="progress-meta">
@@ -94,46 +108,61 @@
                   <div class="progress-track" aria-hidden="true">
                     <span id="currentProgressBar"></span>
                   </div>
+                  <span class="refresh-meta" id="currentEta"></span>
                 </div>
               </div>
+              <p class="tracker-note" id="trackerNote" hidden></p>
             </section>
 
             <section class="claim-log">
               <div class="section-head compact">
                 <div>
                   <h2>Claimed Drops</h2>
-                  <span class="refresh-meta">Most recent 20 entries</span>
+                  <span class="refresh-meta" id="claimMeta">Most recent first</span>
                 </div>
                 <span class="count" id="claimCount">0</span>
               </div>
               <div class="claim-list" id="claimList"></div>
+              <button class="button ghost" id="claimMoreBtn" type="button" hidden>Show more</button>
             </section>
           </div>
 
           <aside class="dashboard-side">
             <section class="stat-panel">
-              <div class="metric">
-                <span class="stat-label">Twitch campaigns</span>
-                <span class="stat-value" id="statCampaigns">0</span>
+              <div class="metric" title="Unmined reward items in the games the miner is allowed to mine">
+                <span class="stat-label">Items left to mine</span>
+                <span class="stat-value" id="statItemsLeft">0</span>
               </div>
-              <div class="metric">
-                <span class="stat-label">Allowed applications</span>
-                <span class="stat-value" id="statAllowedCampaigns">0</span>
+              <div class="metric" title="Allowed games with a campaign that ends within 24 hours">
+                <span class="stat-label">Ending within 24h</span>
+                <span class="stat-value" id="statEndingSoon">0</span>
               </div>
-              <div class="metric">
-                <span class="stat-label">Items acquired</span>
-                <span class="stat-value" id="statItemsAcquired">0</span>
+              <div class="metric" title="Drops claimed in the last 24 hours">
+                <span class="stat-label">Claimed (24h)</span>
+                <span class="stat-value" id="statClaimedToday">0</span>
               </div>
-              <div class="metric">
-                <span class="stat-label">Games tracked</span>
-                <span class="stat-value" id="statGames">0</span>
+              <div class="metric" title="Drops claimed, as far as the tracker remembers (last 500)">
+                <span class="stat-label">Claimed (total)</span>
+                <span class="stat-value" id="statClaimedTotal">0</span>
               </div>
+            </section>
+
+            <section class="queue-panel" aria-labelledby="queueTitle">
+              <div class="section-head compact">
+                <div>
+                  <h2 id="queueTitle">Priority queue</h2>
+                  <span class="refresh-meta" id="queueMeta">In mining order</span>
+                </div>
+                <button class="button ghost small" id="queueEditBtn" type="button">Edit</button>
+              </div>
+              <ol class="queue-list" id="queueList"></ol>
             </section>
 
             <section class="sync-panel">
               <div>
                 <h2>Campaign Sync</h2>
                 <span class="refresh-meta" id="refreshMeta">Last refreshed: never</span>
+                <p class="card-copy" id="syncHint">Updates the games listed on the Campaigns tab. The miner fetches its own data separately.</p>
               </div>
               <button class="button" type="button" data-refresh-drops>Refresh Twitch</button>
             </section>
