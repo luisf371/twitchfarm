@@ -187,6 +187,17 @@ def load_apply_status() -> dict[str, Any]:
     }
 
 
+def load_pending_control_action() -> str | None:
+    # The miner resets this file to "none" once it picks the request up, so a
+    # value that stays set means nothing is running to act on it.
+    try:
+        control = json_load(MINER_CONTROL_PATH, {"action": "none"}, merge=False)
+    except Exception:
+        return None
+    action = control.get("action") if isinstance(control, dict) else None
+    return action if action in ("reload", "restart") else None
+
+
 async def mark_apply_required(changed_keys: set[str]) -> None:
     if not changed_keys:
         return
@@ -467,10 +478,16 @@ def serialize_drop(drop: dict[str, Any]) -> dict[str, Any]:
 
 def serialize_campaign(campaign: dict[str, Any]) -> dict[str, Any]:
     game = campaign.get("game") or {}
+    linked = dig(campaign, "self", "isAccountConnected")
     return {
         "id": campaign.get("id"),
         "name": campaign.get("name"),
         "status": campaign.get("status"),
+        "starts_at": campaign.get("startAt"),
+        "ends_at": campaign.get("endAt"),
+        # None when Twitch did not say, so the page does not claim "not linked"
+        "linked": None if linked is None else bool(linked),
+        "link_url": campaign.get("accountLinkURL"),
         "game": {
             "id": game.get("id"),
             "name": extract_game_name(game),
@@ -578,6 +595,7 @@ async def fetch_campaigns(
             games[name] = {
                 "id": game.get("id"),
                 "name": name,
+                "image_url": game.get("boxArtURL"),
             }
 
     return {
@@ -644,7 +662,9 @@ async def handle_settings_post(request: web.Request) -> web.Response:
 
 
 async def handle_miner_status(_request: web.Request) -> web.Response:
-    return web.json_response(load_apply_status())
+    return web.json_response(
+        {**load_apply_status(), "action_pending": load_pending_control_action()}
+    )
 
 
 async def handle_miner_reload(_request: web.Request) -> web.Response:
@@ -686,8 +706,10 @@ async def handle_auth_get(_request: web.Request) -> web.Response:
                 "message": exc.text,
             })
         except Exception as exc:
+            # a failed check (e.g. Twitch unreachable) is not the same as being logged out
             return web.json_response({
                 "authenticated": False,
+                "check_failed": True,
                 "login_url": LOGIN_URL,
                 "message": str(exc),
             })
@@ -893,8 +915,29 @@ def log_path() -> Path | None:
 
 
 def tail_lines(path: Path, limit: int) -> list[str]:
-    with open(path, "r", encoding="utf-8", errors="replace") as file:
-        return file.readlines()[-limit:]
+    # Read blocks backwards: the miner log grows for as long as the container runs,
+    # and the console polls this every few seconds.
+    block_size = 16384
+    with open(path, "rb") as file:
+        position = file.seek(0, os.SEEK_END)
+        data = b""
+        while position > 0 and data.count(b"\n") <= limit:
+            read_size = min(block_size, position)
+            position -= read_size
+            file.seek(position)
+            data = file.read(read_size) + data
+    lines = data.decode("utf-8", errors="replace").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if position > 0:
+        # the first line was cut off by the block boundary
+        lines = lines[1:]
+    return [line.rstrip("\r") for line in lines[-limit:]]
+
+
+def read_log(path: Path, limit: int) -> tuple[list[str], float]:
+    lines = tail_lines(path, limit)
+    return lines, path.stat().st_mtime
 
 
 def display_path(path: Path) -> str:
@@ -909,7 +952,7 @@ def display_path(path: Path) -> str:
 async def handle_logs_get(request: web.Request) -> web.Response:
     raw_limit = request.query.get("limit", "100")
     try:
-        limit = max(1, min(int(raw_limit), 500))
+        limit = max(1, min(int(raw_limit), 1000))
     except ValueError:
         limit = 100
     path = log_path()
@@ -925,11 +968,24 @@ async def handle_logs_get(request: web.Request) -> web.Response:
             "candidates": [display_path(candidate) for candidate in log_candidates()],
         })
 
-    lines = await asyncio.to_thread(tail_lines, path, limit)
+    try:
+        lines, modified = await asyncio.to_thread(read_log, path, limit)
+    except FileNotFoundError:
+        # rotated or removed between the existence check and the read
+        return web.json_response({
+            "path": None,
+            "exists": False,
+            "lines": [],
+            "message": "The miner log file disappeared. Reload to look for it again.",
+            "candidates": [display_path(candidate) for candidate in log_candidates()],
+        })
     return web.json_response({
         "path": display_path(path),
         "exists": True,
-        "lines": [line.rstrip("\n") for line in lines],
+        "lines": lines,
+        "modified": datetime.fromtimestamp(modified, timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z"),
     })
 
 
