@@ -116,3 +116,14 @@
 - Full Restart raises `ExitRequest(0)`: the process only comes back under a restart policy, hence the confirm dialog.
 - The apply-pending notice moved from the Settings tab to a banner in the sticky header (`#applyBanner`), so edits made on the Campaigns tab can be applied without switching tabs.
 - Verification used the real `web/server.py` against a fixture state dir (`TWITCH_MINER_STATE_DIR`) with Playwright; no Twitch access needed. A fake miner only has to reset `miner_control.json` to `{"action": "none"}` and delete `miner_apply_required.json`. Not validated against live Twitch: box art URL resizing (`-285x380` rewritten to `-90x120`, with a fallback to the original URL) and the `startAt`/`endAt`/`self.isAccountConnected` fields on the real `CampaignDetails` response (the miner reads the same fields from the merged inventory data, so they should be present).
+
+## 2026-10-31
+- Upstream review checked live GitHub master through `99d12fd` (2026-10-28). Exactly two commits follow the previous review boundary `3f6f0ef`; neither was applied in this review.
+- Recommend `69a4ff9`: constants-only update of 16 user-agent strings (Chrome 153 -> 156; Android Twitch 25.3.0/2503006 -> 31.8.0/3108006). Both miner and WebGUI consume `ClientType.ANDROID_APP.USER_AGENT`; local `constants.py` still has the old values.
+- Skip `99d12fd`: handles a missing zendriver browser executable and adds a translated error. This fork has no zendriver dependency or browser-launch path; its `_AuthState._browser_login` waits for a pasted token file. `3f6f0ef` is already adapted by local `38254f9`.
+- Correction after fetching and fast-forwarding to `origin/main` at `6d8b06c`: the earlier 2026-10-31 recommendation above used stale local `c7298b6`. `69a4ff9` was already merged by `9263571` (PR #6, 2026-10-29); the complete `ClientType` AST now matches upstream `99d12fd`. No upstream commits currently need applying; keep skipping `99d12fd` and `bedc0a0`, and preserve the existing headless adaptation of `3f6f0ef`.
+- Future upstream reviews: fetch `origin main` and `upstream master` before assessing missing changes. The fork adapts/squashes upstream commits, so compare code and the sync ledger rather than relying only on commit ancestry. Latest upstream tip remains `99d12fd` as verified live on 2026-10-31.
+
+## 2026-11-04
+- Added `lxc/` (install.sh + two systemd units) and a README "Running in LXC" section per `plan-lxc.md`. Not run on a real LXC host. install.sh requires the clone at `/opt/twitchfarm` and re-running it after `git pull` is the update path (pip install + service restart).
+- Both compose files now tag the image `twitch-drops-miner:latest` (was v2 single / v6 multi, same Dockerfile). Same tag means one shared build; keep `build: .` on every service, since an image-only service would try to pull the local tag.

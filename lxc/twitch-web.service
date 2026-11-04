@@ -1,0 +1,15 @@
+[Unit]
+Description=Twitch Drops Miner WebGUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=miner
+WorkingDirectory=/opt/twitchfarm
+Environment=PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 LANG=C.UTF-8 TZ=America/New_York
+ExecStart=/opt/twitchfarm/.venv/bin/python web/server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

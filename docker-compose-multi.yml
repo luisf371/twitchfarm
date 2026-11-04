@@ -1,7 +1,7 @@
 services:
   twitch-drops-miner:
     build: .
-    image: twitch-drops-miner:v6
+    image: twitch-drops-miner:latest
     container_name: twitch-drops-miner_${INSTANCE:?INSTANCE is required}
     environment:
       TWITCH_MINER_STATE_DIR: /state
@@ -20,7 +20,7 @@ services:
 
   twitch-drops-web:
     build: .
-    image: twitch-drops-miner:v6
+    image: twitch-drops-miner:latest
     container_name: twitch-drops-web_${INSTANCE:?INSTANCE is required}
     environment:
       TWITCH_MINER_STATE_DIR: /state

@@ -1,7 +1,7 @@
 services:
   twitch-drops-miner:
     build: .
-    image: twitch-drops-miner:v2
+    image: twitch-drops-miner:latest
     container_name: twitch-drops-miner
     environment:
       # Keep headless + UTF-8 output (prevents emoji/errors on some shells)
@@ -10,8 +10,8 @@ services:
       PYTHONIOENCODING: "utf-8"
       LANG: "C.UTF-8"
       TZ: "America/New_York"
-    # Mount your repo so logs/cookies/dumps written next to the code persist
-    # (constants like LOG_PATH/COOKIES_PATH typically live in repo dir)
+    # The repo is the app AND the state dir (settings.json, cookies.jar, log.txt
+    # are written next to the code). For several accounts use management.sh instead.
     volumes:
       - ./:/app
     # --log writes log.txt so the Web GUI console can tail miner output
@@ -19,7 +19,7 @@ services:
     restart: unless-stopped
   twitch-drops-web:
     build: .
-    image: twitch-drops-miner:v2
+    image: twitch-drops-miner:latest
     container_name: twitch-drops-web
     environment:
       PYTHONUNBUFFERED: "1"
