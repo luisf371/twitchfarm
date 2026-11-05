@@ -127,3 +127,8 @@
 ## 2026-11-04
 - Added `lxc/` (install.sh + two systemd units) and a README "Running in LXC" section per `plan-lxc.md`. Not run on a real LXC host. install.sh requires the clone at `/opt/twitchfarm` and re-running it after `git pull` is the update path (pip install + service restart).
 - Both compose files now tag the image `twitch-drops-miner:latest` (was v2 single / v6 multi, same Dockerfile). Same tag means one shared build; keep `build: .` on every service, since an image-only service would try to pull the local tag.
+
+## 2026-11-05
+- Added `lxc/twitchfarm.sh` (host-side interactive creator, whiptail Default/Advanced, `mode=` + `var_*` env overrides) and `lxc/README.md`. Standalone on purpose: the community-scripts `build.func` fetches its install script from the community-scripts repo, so a fork cannot reuse it without a PR there. `TWITCHFARM_REPO`/`TWITCHFARM_BRANCH` select what the CT clones (use the branch to test before merge).
+- `lxc/install.sh` now takes optional `TZ=` (writes `<unit>.service.d/tz.conf` drop-ins; the unit files are re-copied on every run so editing them is lost) and installs `/usr/bin/update`, which pulls as `miner`. Root running `git pull` on the miner-owned `/opt/twitchfarm` hits git's "dubious ownership" refusal. Python warning threshold lowered to 3.10 (README minimum).
+- Verified only with PATH stubs for `pct pvesm pveam pvesh pveversion whiptail id systemd-detect-virt` (the bridge check reads `/sys/class/net`, so use `var_bridge=lo` off-PVE; the stub `pvesm` returns the same storages for rootdir and vztmpl). Not run on a real PVE node or in a real container; `install.sh` TZ/update blocks are untested beyond `bash -n`.

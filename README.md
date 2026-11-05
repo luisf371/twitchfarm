@@ -53,16 +53,22 @@ For several isolated accounts from one app folder, run `./management.sh` on a Li
 - Instance names must be lowercase letters, numbers, `_` or `-`. The manager needs bash 4+, and on Linux each `state/<instance>` folder must be writable by the container user (uid 1000); `Doctor` checks this.
 - Multi-instance compose uses `docker-compose-multi.yml` and sets `TWITCH_MINER_STATE_DIR=/state` and `TWITCH_MINER_CACHE_DIR=/cache` inside each container.
 
-### LXC (no Docker)
+### LXC (Proxmox, no Docker)
 
-In a Debian/Ubuntu container (one container per account), run as root:
+On a Proxmox VE host, as root, run the interactive creator (Default or Advanced install, defaults: unprivileged, 1 vCPU, 512 MiB, 4 GiB, Debian 13):
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/luisf371/twitchfarm/main/lxc/twitchfarm.sh)"
+```
+
+It builds the container, installs the app and prints the WebGUI address. To install into an existing Debian/Ubuntu container instead (one container per account), run as root inside it:
 
 ```bash
 apt update && apt install -y git
 git clone https://github.com/luisf371/twitchfarm /opt/twitchfarm && /opt/twitchfarm/lxc/install.sh
 ```
 
-This creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full Restart works). The units default to `TZ=America/New_York`; edit them in `/etc/systemd/system/` to change it. Update with `git pull` and re-run `lxc/install.sh`. Logs: `journalctl -u twitch-miner -f`. Untested on a real LXC host.
+Either way this creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full Restart works). Update by running `update` inside the container. Logs: `journalctl -u twitch-miner -f`. Options, timezone, backups and troubleshooting are in [`lxc/README.md`](lxc/README.md). Untested on a real LXC host.
 
 ### From source
 
