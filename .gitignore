@@ -43,6 +43,21 @@ Docs/
 # Uploads
 uploads/
 
+# Single-instance / LXC runtime state (written to the repo root unless TWITCH_MINER_STATE_DIR is set)
+.venv/
+cache/
+log.txt
+dump.dat
+lock.file
+cookies.jar.old
+settings.json
+settings.bk.json
+miner_overrides.json
+web_cache.json
+drop_tracker.json
+miner_control.json
+miner_apply_required.json
+
 # Multi-instance runtime state/cache
 state/
 shared-cache/

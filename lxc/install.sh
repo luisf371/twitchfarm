@@ -8,7 +8,7 @@ APP=/opt/twitchfarm
 [ "$(cd "$(dirname "$0")/.." && pwd)" = "$APP" ] || { echo "repo must be cloned to $APP" >&2; exit 1; }
 
 apt-get update
-apt-get install -y python3 python3-venv git
+apt-get install -y python3 python3-venv git tzdata
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' ||
   echo "WARNING: python3 is older than 3.10 (the minimum this app supports); install a newer one if the miner fails" >&2
 

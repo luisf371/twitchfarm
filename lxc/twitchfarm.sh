@@ -132,7 +132,9 @@ collect_settings() {
     field vlan "VLAN tag (empty for none)" "" valid_vlan
     field tz "Timezone for the miner" "$(host_tz)" valid_tz
     field os "Template OS (debian or ubuntu)" debian valid_os
-    field version "Template version (debian 13/12, ubuntu 24.04)" 13 valid_version
+    local ver_default=13
+    [ "${S[os]}" = debian ] || ver_default=24.04
+    field version "Template version (debian 13/12, ubuntu 24.04)" "$ver_default" valid_version
     field unprivileged "Unprivileged container (1 or 0)" 1 valid_int 0 1
     choose_storage rootdir storage
     choose_storage vztmpl template_storage
@@ -196,7 +198,7 @@ Create it?"
 # for hosts whose template list has no Debian 13 yet (only when var_version was not given).
 find_template() {
     local versions=("${S[version]}") v list
-    [ -n "${var_version:-}" ] || versions+=(12)
+    if [ -z "${var_version:-}" ] && [ "${S[os]}" = debian ]; then versions+=(12); fi
     pveam update >/dev/null 2>&1 || msg "pveam update failed; using the cached template list"
     list=$( { pveam available --section system | awk '{print $2}'; pveam list "${S[template_storage]}" | awk '{print $1}' | sed 's|.*/||'; } 2>/dev/null) || true
     for v in "${versions[@]}"; do
@@ -218,6 +220,8 @@ create_ct() {
         --hostname "${S[hostname]}" --cores "${S[cpu]}" --memory "${S[ram]}" --swap "$SWAP"
         --rootfs "${S[storage]}:${S[disk]}" --unprivileged "${S[unprivileged]}" --onboot 1
         --tags twitchfarm --ostype "${S[os]}" --net0 "$net")
+    # Debian 13's systemd needs nesting in an unprivileged CT (journald/getty fail without it); the PVE GUI enables it too
+    if [ "${S[unprivileged]}" = 1 ]; then args+=(--features nesting=1); fi
     if [ -n "${S[pw]}" ]; then args+=(--password "${S[pw]}"); fi
     msg "Creating container $CTID ..."
     pct create "${args[@]}"

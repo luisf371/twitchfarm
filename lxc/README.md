@@ -48,7 +48,7 @@ The app is two small Python processes (aiohttp, no browser, no video), so the co
 | Setting | Default | Why |
 | --- | --- | --- |
 | OS template | Debian 13 (`debian-13-standard`), newest available | Python 3.13 satisfies the app's 3.10+ requirement. Falls back to Debian 12 if the node's template list has no Debian 13. |
-| Type | unprivileged | Nothing needs privileges. No `nesting`/`keyctl` features either. |
+| Type | unprivileged, `nesting=1` | Nothing needs privileges. Nesting is what the Proxmox GUI sets for unprivileged CTs; Debian 13's systemd needs it (without it journald and the console fail). No `keyctl`. |
 | CPU / RAM / swap | 1 vCPU / 512 MiB / 256 MiB | Idle use is well under 200 MiB. |
 | Disk | 4 GiB | OS, venv, logs and cache. |
 | Network | `vmbr0`, DHCP, no VLAN | Use a DHCP reservation or a static address for a stable WebGUI URL. |
@@ -77,7 +77,7 @@ Set `mode=default` or `mode=advanced` to skip the menu. With either value the sc
 | `var_storage` | storage for the container disk | first `rootdir` storage |
 | `var_template_storage` | storage for the template | first `vztmpl` storage |
 | `var_tz` | timezone, e.g. `Europe/Paris` | host timezone |
-| `var_os` / `var_version` | `debian` 13 or 12, or `ubuntu` 24.04 | `debian` / `13` |
+| `var_os` / `var_version` | `debian` 13 or 12, or `ubuntu` 24.04 | `debian` / `13` (`24.04` for ubuntu) |
 | `var_unprivileged` | `1` or `0` | `1` |
 | `var_pw` | root password (5+ characters) | none |
 | `TWITCHFARM_REPO` / `TWITCHFARM_BRANCH` | source repo and branch cloned into the CT | this repo / `main` |
@@ -96,7 +96,7 @@ mode=default var_ctid=210 var_hostname=farm-alice var_net=192.168.1.50/24 var_ga
 3. Resolves the newest matching template with `pveam available`, downloads it if it is not stored yet.
 4. `pct create` with the settings above and `pct start`.
 5. Waits up to 60 s for DNS in the container, then inside it: `apt-get install git ca-certificates`, `git clone --depth 1` into `/opt/twitchfarm`, and `lxc/install.sh` with `TZ` set.
-6. `install.sh` installs `python3`, `python3-venv`, creates user `miner` (uid 1000) and `/opt/twitchfarm/.venv`, installs `requirements.txt`, installs and starts both units, writes the timezone drop-in, and installs the `update` command.
+6. `install.sh` installs `python3`, `python3-venv`, `tzdata`, creates user `miner` (uid 1000) and `/opt/twitchfarm/.venv`, installs `requirements.txt`, installs and starts both units, writes the timezone drop-in, and installs the `update` command.
 7. Prints the container ID, address and next steps.
 
 If anything fails after the container was created, the script offers to destroy it (`pct stop` + `pct destroy --purge`). It only ever touches the container ID it created itself. If you decline, the container stays for inspection.
@@ -143,7 +143,7 @@ Use `var_net`/`var_gateway`/`var_vlan` (or Advanced mode). The WebGUI listens on
 - The WebGUI has **no authentication**. Anyone who can reach port 8080 can change the settings and log the miner in or out. Keep the container on a trusted LAN/VLAN, never forward the port to the internet, and use a reverse proxy with auth or a firewall rule if you need remote access.
 - The script runs as root on your host. Read it before running it, or use the clone-and-run variant above.
 - `var_pw` and the Advanced password prompt pass the password to `pct create --password`, which is briefly visible in the host's process list. The default (no password, `pct enter`) avoids this; set one later with `passwd` inside the container.
-- The container is unprivileged with no extra features.
+- The container is unprivileged; its only feature is `nesting=1` (needed by Debian 13's systemd, as in the Proxmox GUI default). A privileged CT (`var_unprivileged=0`) gets no features.
 
 ## Manual install (existing Debian/Ubuntu container)
 
