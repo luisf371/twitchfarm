@@ -32,14 +32,14 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/luisf371/twitchfarm/main
 Prefer to read it first (recommended, it runs as root on your host):
 
 ```bash
-git clone https://github.com/luisf371/twitchfarm
-less twitchfarm/lxc/twitchfarm.sh
-bash twitchfarm/lxc/twitchfarm.sh
+curl -fsSLo twitchfarm.sh https://raw.githubusercontent.com/luisf371/twitchfarm/main/lxc/twitchfarm.sh
+less twitchfarm.sh
+bash twitchfarm.sh
 ```
 
 Pick **Default Install** (one confirm) or **Advanced Install** (every setting is prompted and validated). When it finishes it prints the WebGUI address, `http://<container-ip>:8080`.
 
-First login: open the WebGUI and paste the Twitch login URL into the Dashboard form (same flow as Docker). The miner starts working once logged in.
+First login (same flow as Docker): open the WebGUI, follow the Twitch login link on the Dashboard, then paste the address Twitch redirects you to (`https://www.twitch.tv/#access_token=...`) into the Dashboard form. The miner starts working once logged in.
 
 ## Defaults
 
@@ -141,7 +141,7 @@ Use `var_net`/`var_gateway`/`var_vlan` (or Advanced mode). The WebGUI listens on
 ## Security
 
 - The WebGUI has **no authentication**. Anyone who can reach port 8080 can change the settings and log the miner in or out. Keep the container on a trusted LAN/VLAN, never forward the port to the internet, and use a reverse proxy with auth or a firewall rule if you need remote access.
-- The script runs as root on your host. Read it before running it, or use the clone-and-run variant above.
+- The script runs as root on your host. Read it before running it, or use the download-and-read variant above.
 - `var_pw` and the Advanced password prompt pass the password to `pct create --password`, which is briefly visible in the host's process list. The default (no password, `pct enter`) avoids this; set one later with `passwd` inside the container.
 - The container is unprivileged; its only feature is `nesting=1` (needed by Debian 13's systemd, as in the Proxmox GUI default). A privileged CT (`var_unprivileged=0`) gets no features.
 

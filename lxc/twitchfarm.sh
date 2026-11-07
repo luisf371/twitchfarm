@@ -261,7 +261,7 @@ finish() {
     printf "\nTwitchFarm is installed.\n"
     printf "  Container : %s (%s)\n" "$CTID" "${S[hostname]}"
     printf "  WebGUI    : http://%s:8080\n" "$ip"
-    printf "\nNext: open the WebGUI and paste the Twitch login URL into the Dashboard form.\n"
+    printf "\nNext: open the WebGUI, log in through the Dashboard link and paste the twitch.tv/#access_token=... address back into the form.\n"
     printf "  Shell     : pct enter %s\n" "$CTID"
     printf "  Logs      : pct exec %s -- journalctl -u twitch-miner -f\n" "$CTID"
     printf "  Update    : pct exec %s -- update\n" "$CTID"

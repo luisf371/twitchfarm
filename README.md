@@ -55,7 +55,7 @@ For several isolated accounts from one app folder, run `./management.sh` on a Li
 
 ### LXC (Proxmox, no Docker)
 
-On a Proxmox VE host, as root, run the interactive creator (Default or Advanced install, defaults: unprivileged, 1 vCPU, 512 MiB, 4 GiB, Debian 13):
+On a Proxmox VE host, as root, run the interactive creator (Default or Advanced install, defaults: unprivileged with nesting, 1 vCPU, 512 MiB, 4 GiB, Debian 13):
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/luisf371/twitchfarm/main/lxc/twitchfarm.sh)"
@@ -64,11 +64,11 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/luisf371/twitchfarm/main
 It builds the container, installs the app and prints the WebGUI address. To install into an existing Debian/Ubuntu container instead (one container per account), run as root inside it:
 
 ```bash
-apt update && apt install -y git
+apt update && apt install -y git ca-certificates
 git clone https://github.com/luisf371/twitchfarm /opt/twitchfarm && /opt/twitchfarm/lxc/install.sh
 ```
 
-Either way this creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full Restart works). Update by running `update` inside the container. Logs: `journalctl -u twitch-miner -f`. Options, timezone, backups and troubleshooting are in [`lxc/README.md`](lxc/README.md). Untested on a real LXC host.
+Either way this creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full Restart works). Update by running `update` inside the container. Logs: `journalctl -u twitch-miner -f`. Options, timezone, backups and troubleshooting are in [`lxc/README.md`](lxc/README.md). Not yet tested on a real Proxmox host.
 
 ### From source
 
