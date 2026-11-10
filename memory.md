@@ -127,3 +127,16 @@
 ## 2026-11-04
 - Added `lxc/` (install.sh + two systemd units) and a README "Running in LXC" section per `plan-lxc.md`. Not run on a real LXC host. install.sh requires the clone at `/opt/twitchfarm` and re-running it after `git pull` is the update path (pip install + service restart).
 - Both compose files now tag the image `twitch-drops-miner:latest` (was v2 single / v6 multi, same Dockerfile). Same tag means one shared build; keep `build: .` on every service, since an image-only service would try to pull the local tag.
+
+## 2026-11-05
+- Added `lxc/twitchfarm.sh` (host-side interactive creator, whiptail Default/Advanced, `mode=` + `var_*` env overrides) and `lxc/README.md`. Standalone on purpose: the community-scripts `build.func` fetches its install script from the community-scripts repo, so a fork cannot reuse it without a PR there. `TWITCHFARM_REPO`/`TWITCHFARM_BRANCH` select what the CT clones (use the branch to test before merge).
+- `lxc/install.sh` now takes optional `TZ=` (writes `<unit>.service.d/tz.conf` drop-ins; the unit files are re-copied on every run so editing them is lost) and installs `/usr/bin/update`, which pulls as `miner`. Root running `git pull` on the miner-owned `/opt/twitchfarm` hits git's "dubious ownership" refusal. Python warning threshold lowered to 3.10 (README minimum).
+- Verified only with PATH stubs for `pct pvesm pveam pvesh pveversion whiptail id systemd-detect-virt` (the bridge check reads `/sys/class/net`, so use `var_bridge=lo` off-PVE; the stub `pvesm` returns the same storages for rootdir and vztmpl). Not run on a real PVE node or in a real container; `install.sh` TZ/update blocks are untested beyond `bash -n`.
+
+## 2026-11-06
+- PR #8 review fixes: `twitchfarm.sh` adds `--features nesting=1` for unprivileged CTs (Debian 13's systemd fails journald/getty with `243/CREDENTIALS` and a blank console without it; the PVE GUI enables it by default). Privileged CTs get no features.
+- `install.sh` installs `tzdata` (its `TZ=` check needs `/usr/share/zoneinfo`; trixie also moved legacy names like `US/Eastern` to `tzdata-legacy`, so a host on a legacy zone can still fail inside the CT).
+- `var_os=ubuntu` now defaults `var_version` to `24.04`; the Debian 12 template fallback only applies to debian.
+- `.gitignore` covers the single-instance/LXC state files and `.venv/` in the repo root so `update` (`git pull --ff-only`) can't trip on them.
+- Stub test note: on Windows/Git Bash there is no `/sys/class/net`, so stub `valid_bridge`/`valid_tz` in a scratch copy (sed) instead of using `var_bridge=lo`.
+- Docs: the WebGUI login form takes the `twitch.tv/#access_token=...` redirect address, not the login URL (the Dashboard shows the login link via `/api/auth` `login_url`). A Proxmox host has no git by default, so the "read first" variant downloads the script with `curl -fsSLo`.
