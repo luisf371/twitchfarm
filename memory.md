@@ -143,3 +143,4 @@
 
 ### 2026-12-03
 - `pve-container` accepts Debian 13 point releases starting at 5.3.1 (PVE 8) and 6.0.10 (PVE 9). https://forum.proxmox.com/threads/debian-13-1-lxc-template-fails-to-create-start-fix.171435/
+- `sys.argv[0]` points to each service's entry script. Resolve shared state relative to `constants.py` so the WebGUI and miner use the same folder. https://docs.python.org/3/library/sys.html#sys.argv

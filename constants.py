@@ -88,7 +88,7 @@ else:
     SELF_PATH = Path(sys.argv[0]).resolve()
     if SELF_PATH.stem == "pyinstaller":
         SELF_PATH = Path(__file__).with_name("main.py").resolve()
-WORKING_DIR = SELF_PATH.parent
+WORKING_DIR = SELF_PATH.parent if IS_PACKAGED else Path(__file__).resolve().parent
 def _env_path(name: str, default: Path) -> Path:
     raw_path = os.environ.get(name)
     path = Path(raw_path).expanduser() if raw_path else default
