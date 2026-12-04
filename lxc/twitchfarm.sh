@@ -35,12 +35,12 @@ cleanup() {
     trap - EXIT
     if [ "$rc" -ne 0 ] && [ "$CREATED" = 1 ]; then
         msg "Install failed after creating container $CTID."
-        if [ -t 0 ] && wt --yesno "Install failed. Destroy container $CTID?" 9 60; then
+        if [ -t 0 ] && wt --defaultno --yesno "Install failed. Destroy container $CTID?" 9 60; then
             pct stop "$CTID" >/dev/null 2>&1 || true
             pct destroy "$CTID" --purge >/dev/null 2>&1 || true
             msg "Container $CTID destroyed."
         else
-            msg "Kept container $CTID. Inspect: pct enter $CTID   Remove: pct destroy $CTID --purge"
+            msg "Kept container $CTID. Inspect with: pct config $CTID"
         fi
     fi
     exit "$rc"
@@ -132,8 +132,19 @@ collect_settings() {
     field vlan "VLAN tag (empty for none)" "" valid_vlan
     field tz "Timezone for the miner" "$(host_tz)" valid_tz
     field os "Template OS (debian or ubuntu)" debian valid_os
-    local ver_default=13
-    [ "${S[os]}" = debian ] || ver_default=24.04
+    local ver_default=13 package_version min_package=""
+    if [ "${S[os]}" = ubuntu ]; then
+        ver_default=24.04
+    elif [ -z "${var_version:-}" ] && package_version=$(dpkg-query -W -f='${Version}' pve-container 2>/dev/null); then
+        case "${package_version#*:}" in
+            5.*) min_package=5.3.1 ;;
+            6.*) min_package=6.0.10 ;;
+        esac
+        if [ -n "$min_package" ] && dpkg --compare-versions "$package_version" lt "$min_package"; then
+            ver_default=12
+            msg "Defaulting to Debian 12 because pve-container $package_version can reject Debian 13 point releases."
+        fi
+    fi
     field version "Template version (debian 13/12, ubuntu 24.04)" "$ver_default" valid_version
     field unprivileged "Unprivileged container (1 or 0)" 1 valid_int 0 1
     choose_storage rootdir storage
@@ -194,18 +205,19 @@ Create it?"
     wt --yesno "$text" 18 66 || exit 0
 }
 
-# Newest debian-13-standard style template for var_os/var_version; Debian 12 is the fallback
-# for hosts whose template list has no Debian 13 yet (only when var_version was not given).
 find_template() {
-    local versions=("${S[version]}") v list
-    if [ -z "${var_version:-}" ] && [ "${S[os]}" = debian ]; then versions+=(12); fi
+    local versions=("${S[version]}") v list arch
+    arch=$(dpkg --print-architecture) || die "could not determine the Proxmox host architecture"
+    if [ -z "${var_version:-}" ] && [ "${S[os]}" = debian ] && [ "${S[version]}" != 12 ]; then versions+=(12); fi
     pveam update >/dev/null 2>&1 || msg "pveam update failed; using the cached template list"
     list=$( { pveam available --section system | awk '{print $2}'; pveam list "${S[template_storage]}" | awk '{print $1}' | sed 's|.*/||'; } 2>/dev/null) || true
     for v in "${versions[@]}"; do
-        TEMPLATE=$(grep "^${S[os]}-${v}-standard_" <<<"$list" | sort -V | tail -n1) || true
+        TEMPLATE=$(awk -v prefix="${S[os]}-${v}-standard_" -v arch="$arch" '
+            index($0, prefix) == 1 && $0 ~ "_" arch "[.]tar[.](zst|xz|gz)$"
+        ' <<<"$list" | sort -V | tail -n1)
         [ -z "$TEMPLATE" ] || break
     done
-    [ -n "$TEMPLATE" ] || die "no ${S[os]}-${S[version]}-standard template found (check: pveam available --section system)"
+    [ -n "$TEMPLATE" ] || die "no ${S[os]}-${S[version]}-standard template found for $arch (check: pveam available --section system)"
     msg "Using template $TEMPLATE"
     local have
     have=$(pveam list "${S[template_storage]}" || true)
@@ -224,9 +236,14 @@ create_ct() {
     if [ "${S[unprivileged]}" = 1 ]; then args+=(--features nesting=1); fi
     if [ -n "${S[pw]}" ]; then args+=(--password "${S[pw]}"); fi
     msg "Creating container $CTID ..."
-    pct create "${args[@]}"
+    pct create "${args[@]}" || {
+        if [[ $TEMPLATE == debian-13-standard_* ]]; then
+            msg "If Proxmox rejected the Debian version, update pve-container or retry with mode=default var_version=12."
+        fi
+        die "Proxmox could not create container $CTID using $TEMPLATE."
+    }
     CREATED=1
-    pct start "$CTID"
+    pct start "$CTID" --debug || die "Proxmox could not start container $CTID. Keep it to inspect the startup failure."
 }
 
 wait_for_network() {

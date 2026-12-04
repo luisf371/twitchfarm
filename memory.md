@@ -140,3 +140,6 @@
 - `.gitignore` covers the single-instance/LXC state files and `.venv/` in the repo root so `update` (`git pull --ff-only`) can't trip on them.
 - Stub test note: on Windows/Git Bash there is no `/sys/class/net`, so stub `valid_bridge`/`valid_tz` in a scratch copy (sed) instead of using `var_bridge=lo`.
 - Docs: the WebGUI login form takes the `twitch.tv/#access_token=...` redirect address, not the login URL (the Dashboard shows the login link via `/api/auth` `login_url`). A Proxmox host has no git by default, so the "read first" variant downloads the script with `curl -fsSLo`.
+
+### 2026-12-03
+- `pve-container` accepts Debian 13 point releases starting at 5.3.1 (PVE 8) and 6.0.10 (PVE 9). https://forum.proxmox.com/threads/debian-13-1-lxc-template-fails-to-create-start-fix.171435/

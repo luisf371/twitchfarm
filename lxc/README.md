@@ -47,7 +47,7 @@ The app is two small Python processes (aiohttp, no browser, no video), so the co
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| OS template | Debian 13 (`debian-13-standard`), newest available | Python 3.13 satisfies the app's 3.10+ requirement. Falls back to Debian 12 if the node's template list has no Debian 13. |
+| OS template | Debian 13, or Debian 12 on nodes with older container packages | The script uses the newest template for the host architecture. It can use Debian 12 when a matching Debian 13 template is unavailable. |
 | Type | unprivileged, `nesting=1` | Nothing needs privileges. Nesting is what the Proxmox GUI sets for unprivileged CTs; Debian 13's systemd needs it (without it journald and the console fail). No `keyctl`. |
 | CPU / RAM / swap | 1 vCPU / 512 MiB / 256 MiB | Idle use is well under 200 MiB. |
 | Disk | 4 GiB | OS, venv, logs and cache. |
@@ -77,7 +77,7 @@ Set `mode=default` or `mode=advanced` to skip the menu. With either value the sc
 | `var_storage` | storage for the container disk | first `rootdir` storage |
 | `var_template_storage` | storage for the template | first `vztmpl` storage |
 | `var_tz` | timezone, e.g. `Europe/Paris` | host timezone |
-| `var_os` / `var_version` | `debian` 13 or 12, or `ubuntu` 24.04 | `debian` / `13` (`24.04` for ubuntu) |
+| `var_os` / `var_version` | `debian` 13 or 12, or `ubuntu` 24.04 | See [Defaults](#defaults). Ubuntu defaults to `24.04`. |
 | `var_unprivileged` | `1` or `0` | `1` |
 | `var_pw` | root password (5+ characters) | none |
 | `TWITCHFARM_REPO` / `TWITCHFARM_BRANCH` | source repo and branch cloned into the CT | this repo / `main` |
@@ -93,8 +93,8 @@ mode=default var_ctid=210 var_hostname=farm-alice var_net=192.168.1.50/24 var_ga
 
 1. Checks it runs as root on a PVE node (`pct`, `pvesm`, `pveam`, `pvesh`, `whiptail` present, not inside a container, PVE 8 or 9).
 2. Collects and validates the settings (container ID free, bridge exists, storage has the right content type, IPs and timezone well formed).
-3. Resolves the newest matching template with `pveam available`, downloads it if it is not stored yet.
-4. `pct create` with the settings above and `pct start`.
+3. Selects the newest template for the host architecture and downloads it if needed.
+4. Creates the container with `pct create` and starts it with `pct start --debug`.
 5. Waits up to 60 s for DNS in the container, then inside it: `apt-get install git ca-certificates`, `git clone --depth 1` into `/opt/twitchfarm`, and `lxc/install.sh` with `TZ` set.
 6. `install.sh` installs `python3`, `python3-venv`, `tzdata`, creates user `miner` (uid 1000) and `/opt/twitchfarm/.venv`, installs `requirements.txt`, installs and starts both units, writes the timezone drop-in, and installs the `update` command.
 7. Prints the container ID, address and next steps.
@@ -160,7 +160,9 @@ The clone must be at `/opt/twitchfarm`. Python 3.10 or newer is required (the in
 | Symptom | Check |
 | --- | --- |
 | `no active storage with content type ...` | Under Datacenter > Storage, enable `Container` (rootdir) or `Container template` (vztmpl) on the storage you want to use. |
-| `no debian-13-standard template found` | `pveam update`, then `pveam available --section system`. Use `var_version=12` on older nodes. |
+| No matching template found | Compare `dpkg --print-architecture` with the template filename suffix in `pveam available --section system`. Run `pveam update` to refresh the list. |
+| `unsupported debian version` while creating the container | Check `apt-cache policy pve-container` and update `pve-container` from your node's configured Proxmox repository. To install without upgrading the host, run `mode=default var_version=12 bash twitchfarm.sh` from the directory where you saved the script. |
+| `Failed to spawn container` | Keep the container when prompted. Read the startup output above the failure, or run `pct start <id> --debug` again on the Proxmox host. |
 | `container has no network or DNS after 60s` | Bridge name, VLAN tag, DHCP server or gateway, firewall rules for the CT. `pct exec <id> -- ip a`. |
 | apt or `git clone` fails | Same as above; also check `TWITCHFARM_REPO`/`TWITCHFARM_BRANCH`. The script offers to destroy the container. |
 | A unit is `failed` | `pct exec <id> -- journalctl -u twitch-miner -n 100`. Python older than 3.10 prints a warning in `install.sh`. |
