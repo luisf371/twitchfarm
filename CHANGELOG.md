@@ -7,6 +7,7 @@
 - **Hide stale**: The Campaigns tab can hide games that are not in the latest Twitch campaign list. Nothing is removed, so the games stay in Priority and Blocked and a surprise campaign is mined right away. The page remembers your choice.
   - The toggle appears only while stale games exist. The Priority queue follows the same choice and shows each game's Priority rank.
   - Clear stale and the Remove button on a stale card ask first and explain what removing a stale game means for a later campaign.
+- **Block from the Dashboard**: The Current progress panel has a Block button for the game being mined. The miner keeps mining it until you reload, and the banner offers that reload.
 
 ### Changed & Improved
 
@@ -17,8 +18,11 @@
   - The status tag in the header only reports saves and refreshes. The banner alone carries the reminder to reload the miner.
 - **Campaign search**: The search now also matches reward names.
 - **Tracker**: The current drop panel updates live on its own, so the Refresh Tracker button is gone.
+- **Multi-instance updates**: Menu entry 6 pulls the latest code before it rebuilds, so a rebuild no longer reuses the commit already on the server. If the pull fails, nothing is rebuilt.
 
 ### Fixed
+
+- **Updates not showing**: After an update the WebGUI now shows the new version right away. Browsers kept the old page and script for days, even across a normal refresh.
 
 - **Proxmox installation**: The installer matches templates to the host architecture and defaults to Debian 12 on hosts with older Proxmox container packages.
 - **Container startup**: The installer shows detailed startup output and keeps failed containers by default so you can inspect them.

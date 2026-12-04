@@ -117,10 +117,7 @@
 - Verification used the real `web/server.py` against a fixture state dir (`TWITCH_MINER_STATE_DIR`) with Playwright; no Twitch access needed. A fake miner only has to reset `miner_control.json` to `{"action": "none"}` and delete `miner_apply_required.json`. Not validated against live Twitch: box art URL resizing (`-285x380` rewritten to `-90x120`, with a fallback to the original URL) and the `startAt`/`endAt`/`self.isAccountConnected` fields on the real `CampaignDetails` response (the miner reads the same fields from the merged inventory data, so they should be present).
 
 ## 2026-10-31
-- Upstream review checked live GitHub master through `99d12fd` (2026-10-28). Exactly two commits follow the previous review boundary `3f6f0ef`; neither was applied in this review.
-- Recommend `69a4ff9`: constants-only update of 16 user-agent strings (Chrome 153 -> 156; Android Twitch 25.3.0/2503006 -> 31.8.0/3108006). Both miner and WebGUI consume `ClientType.ANDROID_APP.USER_AGENT`; local `constants.py` still has the old values.
-- Skip `99d12fd`: handles a missing zendriver browser executable and adds a translated error. This fork has no zendriver dependency or browser-launch path; its `_AuthState._browser_login` waits for a pasted token file. `3f6f0ef` is already adapted by local `38254f9`.
-- Correction after fetching and fast-forwarding to `origin/main` at `6d8b06c`: the earlier 2026-10-31 recommendation above used stale local `c7298b6`. `69a4ff9` was already merged by `9263571` (PR #6, 2026-10-29); the complete `ClientType` AST now matches upstream `99d12fd`. No upstream commits currently need applying; keep skipping `99d12fd` and `bedc0a0`, and preserve the existing headless adaptation of `3f6f0ef`.
+- Upstream review checked live GitHub master through `99d12fd` (2026-10-28); nothing needs applying. Keep skipping `99d12fd` (missing zendriver browser) and `bedc0a0`, and preserve the existing headless adaptation of `3f6f0ef`.
 - Future upstream reviews: fetch `origin main` and `upstream master` before assessing missing changes. The fork adapts/squashes upstream commits, so compare code and the sync ledger rather than relying only on commit ancestry. Latest upstream tip remains `99d12fd` as verified live on 2026-10-31.
 
 ## 2026-11-04
@@ -147,3 +144,5 @@
 ### 2026-12-04
 - Log only approved metadata on Twitch requests and retries. Signed playlist URLs and exception messages can contain credentials. https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude
 - Hand-written fixture `settings.json`: `exclude` must be `{"__type": "set", "data": [...]}` and `priority_mode` `{"__type": "PriorityMode", "data": <int>}`; `merge_json` resets other types to defaults.
+- `web/server.py` sends `Cache-Control: no-cache` for `/` and `/static/`: without it Chrome kept `app.js` for days by heuristic freshness, even across F5, hiding updates.
+- `management.sh` entry 6 runs `git pull --ff-only` before `up --build`; a failed pull aborts. Git replaces the running script (new inode), so bash finishes the old copy safely.

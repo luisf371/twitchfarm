@@ -41,11 +41,13 @@ cd twitchfarm
 docker compose up -d --build
 ```
 
-`docker-compose.yml` starts two containers (miner and WebGUI) sharing the repo folder, so settings, cookies and logs persist there. The WebGUI is mapped to host port `8048`. Both containers restart automatically (`unless-stopped`). Set `TZ` in the compose file to your timezone.
+`docker-compose.yml` starts two containers (miner and WebGUI) sharing the repo folder, so settings, cookies and logs persist there. The WebGUI is mapped to host port `8048`. Both containers restart automatically (`unless-stopped`). Set `TZ` in the compose file to your timezone. To update, run `git pull --ff-only && docker compose up -d --build` in the folder.
 
 ### Docker multi-instance
 
 For several isolated accounts from one app folder, run `./management.sh` on a Linux Docker host and use the interactive menu to create and start instances.
+
+- To update, use menu entry 6. It runs `git pull --ff-only` first, then rebuilds the image and recreates the containers. If the pull fails, nothing is rebuilt.
 
 - Per-instance account and runtime files are stored under `state/<instance>/`.
 - New instances do not copy root-level `settings.json` or `cookies.jar`; complete login separately for each instance.
@@ -106,7 +108,7 @@ With `--log`, each miner keeps `log.txt` and two backups, at about 10 MiB per fi
 
 ## Web GUI
 
-- **Dashboard**: what is being mined and how long it has left, a live Mining / Stalled indicator, your Priority queue with deadlines, and the claim history. A first-run card walks through logging in, loading campaigns and choosing games.
+- **Dashboard**: what is being mined and how long it has left, a live Mining / Stalled indicator, your Priority queue with deadlines, and the claim history. A Block button moves the game being mined to Blocked. A first-run card walks through logging in, loading campaigns and choosing games.
 - **Campaigns**: drag games between Priority (mined in the order shown), Normal and Blocked. Cards show a rank, deadlines, and a "Skipped" badge with the reason when the miner will pass on a game (account not linked, or badge/emote rewards switched off). Games that the latest campaign list no longer mentions stay in Priority or Blocked, marked Stale, so a surprise campaign is mined at once; **Hide stale** tucks them away without removing them. Press `/` anywhere to search; filters hide finished games or show only those ending within 24 hours. On a phone one list is shown at a time.
 - **Console**: the miner log with level colours, a text and level filter, and a copy button. It follows the newest line, and stops redrawing while you scroll up or select text. It needs the miner to run with `--log`.
 - **Settings**: the "mine all" and badge/emote toggles, plus Reload miner / Full restart. Whenever a saved change is not yet applied, a banner under the header offers Reload miner from any tab. Full restart exits the miner process, so it only comes back under a restart policy (Docker or systemd).

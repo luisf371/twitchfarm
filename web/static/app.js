@@ -178,6 +178,7 @@ const elements = {
   currentProgressText: document.getElementById("currentProgressText"),
   currentProgressPercent: document.getElementById("currentProgressPercent"),
   currentProgressBar: document.getElementById("currentProgressBar"),
+  blockCurrentBtn: document.getElementById("blockCurrentBtn"),
   claimCount: document.getElementById("claimCount"),
   claimMeta: document.getElementById("claimMeta"),
   claimList: document.getElementById("claimList"),
@@ -726,8 +727,8 @@ function renderDashboardPanels() {
   renderQueue(lists);
   renderSetup();
   renderSyncHint();
-  // the idle hint depends on the saved Priority list
   renderTrackerNote(trackerState());
+  renderBlockCurrentButton();
 }
 
 async function fetchJson(url, options = {}) {
@@ -2547,6 +2548,22 @@ const TRACKER_CHIP_LABELS = {
   idle: "Idle",
 };
 
+// The miner keeps mining the current game until it is reloaded, so say so.
+// Runs with the tracker (the game changes) and with the boards (the lists change).
+function renderBlockCurrentButton() {
+  const button = elements.blockCurrentBtn;
+  const gameName = state.tracker?.current?.game?.name || "";
+  const blocked = Boolean(gameName) && state.settings.exclude.includes(gameName);
+  button.hidden = !gameName;
+  button.disabled = blocked;
+  // long titles would stretch the header; the tooltip keeps the full name
+  const label = gameName.length > 28 ? `${gameName.slice(0, 27)}…` : gameName;
+  button.textContent = blocked ? "Game blocked" : `Block ${label}`;
+  button.title = blocked
+    ? `${gameName} is blocked. Reload the miner to stop mining it.`
+    : `Never mine ${gameName}. Reload the miner afterwards to stop mining it.`;
+}
+
 function renderCurrentDrop() {
   const current = state.tracker?.current;
   const kind = trackerState();
@@ -2566,6 +2583,7 @@ function renderCurrentDrop() {
     };
     image.src = imageUrl;
   }
+  renderBlockCurrentButton();
 
   elements.currentEta.textContent = "";
   if (!current) {
@@ -3120,6 +3138,11 @@ function attachHandlers() {
     renderClaims();
   });
   elements.queueEditBtn.addEventListener("click", () => activateTab("campaigns"));
+  elements.blockCurrentBtn.addEventListener("click", () => {
+    const name = state.tracker?.current?.game?.name;
+    if (!name) return;
+    moveToBlocked(name);
+  });
 
   for (const button of elements.refreshButtons) {
     button.addEventListener("click", refreshDrops);

@@ -979,8 +979,21 @@ async def reject_cross_site_writes(
     return await handler(request)
 
 
+@web.middleware
+async def always_revalidate_page_files(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+) -> web.StreamResponse:
+    # Without Cache-Control, browsers keep the page and its script for days by
+    # heuristic freshness, so an update is not seen until the cache is cleared.
+    # no-cache still allows the cheap 304 path through the ETag these responses carry.
+    response = await handler(request)
+    if request.path == "/" or request.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 def create_app() -> web.Application:
-    app = web.Application(middlewares=[reject_cross_site_writes])
+    app = web.Application(middlewares=[reject_cross_site_writes, always_revalidate_page_files])
     app["refresh_jobs"] = {}
     app["refresh_tasks"] = {}
     app["refresh_lock"] = asyncio.Lock()

@@ -281,8 +281,33 @@ restart_instance() {
     run_for_selected_instances "Restarting" restart
 }
 
+update_sources() {
+    # A rebuild only packages what is on disk, so an update has to pull first.
+    local before after
+    if ! command -v git >/dev/null 2>&1; then
+        printf "git is not installed; rebuilding the files on disk without pulling.\n" >&2
+        return 0
+    fi
+    if ! git -C "$SCRIPT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        printf "%s is not a git checkout; rebuilding the files on disk without pulling.\n" "$SCRIPT_DIR" >&2
+        return 0
+    fi
+    before="$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null)"
+    if ! run_command git -C "$SCRIPT_DIR" pull --ff-only; then
+        printf "Nothing was rebuilt. Fix the problem above (usually local changes or no network) and retry.\n" >&2
+        return 1
+    fi
+    after="$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null)"
+    if [[ "$before" == "$after" ]]; then
+        printf "Already at %s.\n" "$after"
+    else
+        printf "Updated %s -> %s.\n" "$before" "$after"
+    fi
+}
+
 force_recreate_instance() {
     select_instance 1 || return 1
+    update_sources || return 1
     run_for_selected_instances "Rebuilding and force recreating" up -d --build --force-recreate
 }
 
@@ -402,7 +427,7 @@ Multi-instance manager
 3) Start instance
 4) Stop instance
 5) Restart instance
-6) Rebuild/force recreate instance
+6) Update (git pull), rebuild and force recreate instance
 7) View logs
 8) Show status
 9) Remove instance
