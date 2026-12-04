@@ -6,7 +6,7 @@ This folder deploys TwitchFarm into a Debian/Ubuntu LXC container without Docker
 | --- | --- |
 | `twitchfarm.sh` | Run on the **Proxmox VE host**. Interactive creator in the style of the community Proxmox VE Helper-Scripts: it builds the container and installs the app. |
 | `install.sh` | Run **inside the container**. Installs Python, creates the `miner` user and venv, installs the units. Idempotent, also the update path. |
-| `twitch-miner.service`, `twitch-web.service` | systemd units (`Restart=always`, so the WebGUI's Full Restart works). |
+| `twitch-miner.service`, `twitch-web.service` | systemd units (`Restart=always`, so the WebGUI's Full restart works). |
 
 > Status: the host script was exercised against stubbed `pct`/`pvesm`/`pveam` commands only. It has not been run on a real Proxmox node yet. Try it with a throwaway container ID first.
 

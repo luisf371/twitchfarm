@@ -13,7 +13,7 @@ Twitch Drops Miner (TDM) lets you AFK mine timed Twitch drops, without having to
 - **Priority, Normal and Blocked game lists** edited by drag and drop, stored in `miner_overrides.json`.
 - **Deployment options:** Docker, Docker multi-instance (several accounts from one folder, managed by `management.sh`) or a plain LXC container with systemd.
 - **Pasted-URL login.** Twitch no longer accepts the old device-code login for this client, so the login is a pasted `access_token` URL, which works fine on a machine with no browser.
-- **Restart-friendly.** Settings reload without restarting, and a Full Restart button relies on the restart policy of Docker or systemd.
+- **Restart-friendly.** Settings reload without restarting, and a Full restart button relies on the restart policy of Docker or systemd.
 - English only (the legacy translation files were removed because several of their filenames cannot be checked out on Windows).
 
 ## How it works
@@ -68,7 +68,7 @@ apt update && apt install -y git ca-certificates
 git clone https://github.com/luisf371/twitchfarm /opt/twitchfarm && /opt/twitchfarm/lxc/install.sh
 ```
 
-Either way this creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full Restart works). Update by running `update` inside the container. Logs: `journalctl -u twitch-miner -f`. Options, timezone, backups and troubleshooting are in [`lxc/README.md`](lxc/README.md). Not yet tested on a real Proxmox host.
+Either way this creates the `miner` user and a venv, then enables the `twitch-miner` and `twitch-web` systemd units from `lxc/` (`Restart=always`, so Full restart works). Update by running `update` inside the container. Logs: `journalctl -u twitch-miner -f`. Options, timezone, backups and troubleshooting are in [`lxc/README.md`](lxc/README.md). Not yet tested on a real Proxmox host.
 
 ### From source
 
@@ -107,9 +107,9 @@ With `--log`, each miner keeps `log.txt` and two backups, at about 10 MiB per fi
 ## Web GUI
 
 - **Dashboard**: what is being mined and how long it has left, a live Mining / Stalled indicator, your Priority queue with deadlines, and the claim history. A first-run card walks through logging in, loading campaigns and choosing games.
-- **Campaigns**: drag games between Priority (mined in the order shown), Normal and Blocked. Cards show a rank, deadlines, and a "Skipped" badge with the reason when the miner will pass on a game (account not linked, or badge/emote rewards switched off). Press `/` anywhere to search; filters hide finished games or show only those ending within 24 hours. On a phone one list is shown at a time.
+- **Campaigns**: drag games between Priority (mined in the order shown), Normal and Blocked. Cards show a rank, deadlines, and a "Skipped" badge with the reason when the miner will pass on a game (account not linked, or badge/emote rewards switched off). Games that the latest campaign list no longer mentions stay in Priority or Blocked, marked Stale, so a surprise campaign is mined at once; **Hide stale** tucks them away without removing them. Press `/` anywhere to search; filters hide finished games or show only those ending within 24 hours. On a phone one list is shown at a time.
 - **Console**: the miner log with level colours, a text and level filter, and a copy button. It follows the newest line, and stops redrawing while you scroll up or select text. It needs the miner to run with `--log`.
-- **Settings**: the "mine all" and badge/emote toggles, plus Reload / Full Restart. Whenever a saved change is not yet applied, a banner under the header offers Reload Miner from any tab. Full Restart exits the miner process, so it only comes back under a restart policy (Docker or systemd).
+- **Settings**: the "mine all" and badge/emote toggles, plus Reload miner / Full restart. Whenever a saved change is not yet applied, a banner under the header offers Reload miner from any tab. Full restart exits the miner process, so it only comes back under a restart policy (Docker or systemd).
 - The Campaigns tab reads a snapshot taken by the web server's own **Refresh from Twitch** button, separate from the miner's inventory. Refresh once after upgrading to see deadlines, link status and box art.
 
 You can also edit `settings.json` / `miner_overrides.json` directly.

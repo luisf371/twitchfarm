@@ -5,38 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Twitch Drops Control</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101114'/%3E%3Cpath d='M16 5c4 6 8 9.5 8 14a8 8 0 0 1-16 0c0-4.5 4-8 8-14z' fill='%2336c8b5'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <div class="bg-grid"></div>
   <div class="page">
     <header class="topbar">
-      <div class="brand-block">
-        <p class="eyebrow">Twitch Drops</p>
-        <h1>Campaign Control</h1>
-      </div>
-      <nav class="tab-nav" role="tablist" aria-label="WebGUI sections">
+      <h1 class="brand">Twitch Drops Control</h1>
+      <nav class="tab-nav" role="tablist" aria-label="Sections">
         <button class="tab-button active" id="tab-dashboard" type="button" role="tab" aria-selected="true" aria-controls="panel-dashboard" tabindex="0" data-tab="dashboard">Dashboard</button>
         <button class="tab-button" id="tab-campaigns" type="button" role="tab" aria-selected="false" aria-controls="panel-campaigns" tabindex="-1" data-tab="campaigns">Campaigns</button>
         <button class="tab-button" id="tab-console" type="button" role="tab" aria-selected="false" aria-controls="panel-console" tabindex="-1" data-tab="console">Console</button>
         <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
       <div class="topbar-status">
-        <a class="account-pill" id="accountPill" data-state="checking" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">
-          <span class="pill-dot" aria-hidden="true"></span>
-          <span id="accountText">Checking login...</span>
-        </a>
-        <span class="status-pill" id="saveStatus" data-tone="idle" role="status" aria-live="polite">Idle</span>
+        <a class="tag account-tag" id="accountTag" data-state="checking" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer"><span id="accountText">Checking login...</span></a>
+        <span class="tag status-tag" id="saveStatus" data-tone="idle" role="status" aria-live="polite">Idle</span>
       </div>
       <div class="apply-banner" id="applyBanner" role="status" hidden>
-        <span class="notice-dot" aria-hidden="true"></span>
         <p id="applyBannerText">Saved changes are waiting for the miner.</p>
-        <div class="apply-banner-actions">
-          <button class="button small" id="bannerReloadBtn" type="button">Reload Miner</button>
-        </div>
+        <button class="button small" id="bannerReloadBtn" type="button">Reload miner</button>
       </div>
     </header>
 
@@ -51,16 +38,16 @@
               </div>
               <ol class="login-steps">
                 <li>
-                  <a class="button ghost" id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Open Twitch login</a>
+                  <a class="button" id="authLink" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer">Open Twitch login</a>
                   <span>Sign in there. The page may look empty afterwards, that is fine.</span>
                 </li>
                 <li>
                   <form class="login-paste" id="loginForm">
-                    <label class="search-control" for="loginUrl">
+                    <label class="field" for="loginUrl">
                       <span>Paste the address of the page you land on</span>
                       <input id="loginUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://www.twitch.tv/#access_token=..." required>
                     </label>
-                    <button class="button" id="loginSubmitBtn" type="submit">Send login</button>
+                    <button class="button primary" id="loginSubmitBtn" type="submit">Send login</button>
                     <span class="refresh-meta" id="loginMeta" role="status" aria-live="polite"></span>
                   </form>
                 </li>
@@ -79,14 +66,13 @@
               <div class="section-head">
                 <div>
                   <div class="title-row">
-                    <h2>Current Progress</h2>
+                    <h2>Current progress</h2>
                     <span class="state-chip" id="trackerChip" data-state="idle">Idle</span>
                   </div>
                   <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
                 </div>
                 <div class="actions">
-                  <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch Inventory</a>
-                  <button class="button ghost" id="refreshTrackerBtn" type="button">Refresh Tracker</button>
+                  <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch inventory</a>
                 </div>
               </div>
 
@@ -116,7 +102,7 @@
             <section class="claim-log">
               <div class="section-head compact">
                 <div>
-                  <h2>Claimed Drops</h2>
+                  <h2>Claimed drops</h2>
                   <span class="refresh-meta" id="claimMeta">Most recent first</span>
                 </div>
                 <span class="count" id="claimCount">0</span>
@@ -127,7 +113,7 @@
           </div>
 
           <aside class="dashboard-side">
-            <section class="stat-panel">
+            <section class="stat-panel" aria-label="Mining statistics">
               <div class="metric" title="Unmined reward items in the games the miner is allowed to mine">
                 <span class="stat-label">Items left to mine</span>
                 <span class="stat-value" id="statItemsLeft">0</span>
@@ -137,11 +123,11 @@
                 <span class="stat-value" id="statEndingSoon">0</span>
               </div>
               <div class="metric" title="Drops claimed in the last 24 hours">
-                <span class="stat-label">Claimed (24h)</span>
+                <span class="stat-label">Claimed in 24h</span>
                 <span class="stat-value" id="statClaimedToday">0</span>
               </div>
               <div class="metric" title="Drops claimed, as far as the tracker remembers (last 500)">
-                <span class="stat-label">Claimed (total)</span>
+                <span class="stat-label">Claimed in total</span>
                 <span class="stat-value" id="statClaimedTotal">0</span>
               </div>
             </section>
@@ -159,11 +145,11 @@
 
             <section class="sync-panel">
               <div>
-                <h2>Campaign Sync</h2>
+                <h2>Campaign list</h2>
                 <span class="refresh-meta" id="refreshMeta">Last refreshed: never</span>
-                <p class="card-copy" id="syncHint">Updates the games listed on the Campaigns tab. The miner fetches its own data separately.</p>
               </div>
-              <button class="button" type="button" data-refresh-drops>Refresh Twitch</button>
+              <p class="card-copy" id="syncHint">Only the Campaigns tab uses this list. The miner loads its own data.</p>
+              <button class="button" type="button" data-refresh-drops>Refresh from Twitch</button>
             </section>
           </aside>
         </section>
@@ -171,21 +157,21 @@
 
       <section class="tab-panel" id="panel-campaigns" role="tabpanel" aria-labelledby="tab-campaigns" data-panel="campaigns" hidden>
         <section class="campaign-toolbar" aria-label="Campaign controls">
-          <label class="search-control" for="gameSearch">
-            <span>Search campaigns</span>
-            <input id="gameSearch" type="search" placeholder="Search games, campaigns and rewards (press /)">
+          <label class="field" for="gameSearch">
+            <span>Search</span>
+            <input id="gameSearch" type="search" placeholder="Games, campaigns and rewards (press /)" autocomplete="off">
           </label>
-          <div class="setting-control">
-            <div class="setting-label-row">
+          <div class="field">
+            <span class="field-label-row">
               <label for="priorityMode">Priority mode</label>
-              <span class="info-tip" id="priorityModeInfo" tabindex="0" aria-label="What do the priority modes do?" aria-describedby="priorityModeTooltip">
+              <span class="info-tip" tabindex="0" aria-label="What do the priority modes do?" aria-describedby="priorityModeTooltip">
                 <span class="info-tip-icon" aria-hidden="true">i</span>
                 <span class="info-tip-content" id="priorityModeTooltip" role="tooltip"></span>
               </span>
-            </div>
+            </span>
             <select id="priorityMode"></select>
           </div>
-          <div class="setting-control">
+          <div class="field">
             <span class="field-label" id="showFilterLabel">Show</span>
             <div class="segmented" id="showFilter" role="group" aria-labelledby="showFilterLabel">
               <button class="segment active" type="button" data-filter="all" aria-pressed="true">All</button>
@@ -194,9 +180,12 @@
             </div>
           </div>
           <div class="toolbar-actions">
-            <button class="button" type="button" data-refresh-drops>Refresh from Twitch</button>
-            <button class="button danger ghost" id="clearStaleBtn" type="button">Clear Stale</button>
+            <button class="button primary" type="button" data-refresh-drops>Refresh from Twitch</button>
             <span class="refresh-meta" id="campaignRefreshMeta">Last refreshed: never</span>
+            <div class="stale-actions" id="staleActions" hidden>
+              <button class="button small" id="hideStaleBtn" type="button" aria-pressed="false">Hide stale</button>
+              <button class="button danger small" id="clearStaleBtn" type="button">Clear stale</button>
+            </div>
           </div>
         </section>
 
@@ -212,7 +201,7 @@
               <h2>Priority</h2>
               <span class="count" id="priorityCount">0</span>
             </div>
-            <p class="board-note" id="priorityNote"></p>
+            <p class="board-note" id="priorityNote" hidden></p>
             <ul class="list" id="priorityList"></ul>
           </div>
           <div class="board" id="normalBoard">
@@ -220,7 +209,7 @@
               <h2>Normal</h2>
               <span class="count" id="normalCount">0</span>
             </div>
-            <p class="board-note" id="normalNote"></p>
+            <p class="board-note" id="normalNote" hidden></p>
             <ul class="list" id="normalList"></ul>
           </div>
           <div class="board" id="blockedBoard">
@@ -228,7 +217,7 @@
               <h2>Blocked</h2>
               <span class="count" id="blockedCount">0</span>
             </div>
-            <p class="board-note" id="blockedNote"></p>
+            <p class="board-note" id="blockedNote" hidden></p>
             <ul class="list" id="blockedList"></ul>
           </div>
         </section>
@@ -243,32 +232,32 @@
             </div>
             <div class="actions">
               <span class="console-live" id="consoleLive">Live</span>
-              <button class="button ghost" id="refreshLogsBtn" type="button">Refresh Logs</button>
+              <button class="button ghost" id="refreshLogsBtn" type="button">Refresh logs</button>
             </div>
           </div>
           <div class="console-tools">
-            <label class="search-control" for="logFilter">
+            <label class="field" for="logFilter">
               <span>Filter lines</span>
               <input id="logFilter" type="search" placeholder="Text to look for" autocomplete="off">
             </label>
-            <div class="setting-control">
-              <label for="logLevel">Level</label>
+            <label class="field" for="logLevel">
+              <span>Level</span>
               <select id="logLevel">
                 <option value="all">All levels</option>
                 <option value="info">Info and above</option>
                 <option value="warning">Warnings and errors</option>
                 <option value="error">Errors only</option>
               </select>
-            </div>
-            <div class="setting-control">
-              <label for="logLimit">Lines</label>
+            </label>
+            <label class="field" for="logLimit">
+              <span>Lines</span>
               <select id="logLimit">
                 <option value="100">Last 100</option>
                 <option value="250">Last 250</option>
                 <option value="500">Last 500</option>
                 <option value="1000">Last 1000</option>
               </select>
-            </div>
+            </label>
             <button class="button ghost" id="copyLogsBtn" type="button">Copy</button>
           </div>
           <div class="console-frame">
@@ -281,23 +270,8 @@
       <section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" data-panel="settings" hidden>
         <section class="settings-panel">
           <div class="section-head">
-            <div>
-              <h2>Mining Settings</h2>
-              <span class="refresh-meta">Fork-specific overrides are saved to miner overrides.</span>
-            </div>
+            <h2>Mining settings</h2>
           </div>
-          <section class="miner-control" aria-label="Miner process controls">
-            <div class="miner-control-copy">
-              <span class="stat-label">Miner control</span>
-              <h3>Apply saved changes</h3>
-              <p id="minerControlMeta">Miner controls are ready.</p>
-              <p class="card-copy">Reload applies your lists and toggles without stopping the miner. Full Restart exits the process, so it only comes back under a restart policy such as Docker's.</p>
-            </div>
-            <div class="miner-actions">
-              <button class="button ghost" id="reloadMinerBtn" type="button">Reload Miner</button>
-              <button class="button restart" id="restartMinerBtn" type="button">Full Restart</button>
-            </div>
-          </section>
           <div class="settings-grid">
             <label class="toggle">
               <input type="checkbox" id="mineAll">
@@ -316,7 +290,19 @@
               </span>
             </label>
           </div>
-          <p class="hint">Priority and blocked assignments update <code>settings.json</code>. Mining toggles update <code>miner_overrides.json</code>.</p>
+          <p class="hint">Priority, blocked and priority mode are saved to <code>settings.json</code>. These two toggles are saved to <code>miner_overrides.json</code>.</p>
+
+          <section class="miner-control" aria-label="Miner process controls">
+            <div class="miner-control-copy">
+              <h3>Apply saved changes</h3>
+              <p class="card-copy">Reload applies your lists and toggles without stopping the miner. Full restart exits the process, so it only comes back under a restart policy such as Docker's.</p>
+              <p class="refresh-meta" id="minerControlMeta" role="status" hidden></p>
+            </div>
+            <div class="miner-actions">
+              <button class="button" id="reloadMinerBtn" type="button">Reload miner</button>
+              <button class="button restart" id="restartMinerBtn" type="button">Full restart</button>
+            </div>
+          </section>
         </section>
       </section>
     </main>

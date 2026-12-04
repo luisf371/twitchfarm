@@ -10,13 +10,12 @@
 - WebGUI drag/drop should keep a `dragPlacement` target in JS and render before/after insertion markers; column-only highlights are not enough feedback for ordered lists.
 - Fork-only mining toggles (`mine_all`, `enable_badges_emotes`) belong in root-level `miner_overrides.json`; keep upstream-style `settings.json` for priority/exclude/priority_mode.
 - Drop tracker state belongs in root-level `drop_tracker.json`; use `TimedDrop._on_minutes_changed()` for current progress and successful `BaseDrop.claim()` for claim history.
-- `python -m compileall constants.py settings.py drop_tracker.py inventory.py twitch.py web/server.py main.py` and `node --check web/static/app.js` pass after the WebGUI tracker/override changes; remove generated `__pycache__` folders afterward.
+- Before finishing, run `node --check web/static/app.js` and `python -m compileall` on touched modules; remove generated `__pycache__` folders afterward.
 - WebGUI auth display uses `/api/auth`, which validates the saved `cookies.jar` token and falls back to `https://www.twitch.tv/login` when no miner login is available.
 
 ## 2026-05-18
 - WebGUI writes now need atomic JSON saves for `settings.json`, `miner_overrides.json`, and `web_cache.json`; hold the matching async file lock across read-modify-write flows to avoid lost drag/drop updates.
 - Drop refresh is a background job: `POST /api/drops/refresh` returns `202` plus a token and status is read from `/api/drops/refresh/{token}`.
-- `node --check web/static/app.js` and `python -m compileall constants.py settings.py drop_tracker.py inventory.py twitch.py web/server.py main.py` pass after the SSE/background refresh/console WebGUI update; remove generated `__pycache__` folders afterward.
 - WebGUI console only has miner logs when the miner writes a file log; Docker should run `main.py` with `--log`, which creates root-level `log.txt` for `/api/logs` to tail.
 - WebGUI tab navigation should follow the WAI-ARIA tabs pattern: `role="tablist"`, `role="tab"`, `role="tabpanel"`, selected tabs with `aria-selected`, hidden inactive panels, and arrow/Home/End keyboard movement.
 - Running miner settings saves must merge only dirty keys into the latest disk files; full stale writes from an old in-memory `Settings` object can resurrect WebGUI priority/exclude assignments after later inventory/shutdown saves.
@@ -26,14 +25,11 @@
 - WebGUI Current item position is derived client-side from cached campaign drops plus reward item counts; call `renderTracker()` after `/api/drops` updates so `Item X/Y` appears once campaign cache is available.
 - Miner hot reload must refresh the existing `Settings` object from disk; `ReloadRequest` rebuilds Twitch state but does not create a new `Settings` instance by itself.
 - WebGUI miner control uses root-level `miner_control.json` for queued `reload`/`restart` actions and `miner_apply_required.json` for refresh-persistent apply banners; miner startup/reload clears the apply-required file.
-- `python -m compileall constants.py exceptions.py settings.py main.py twitch.py web/server.py` and `node --check web/static/app.js` pass after miner reload/restart controls; remove generated `__pycache__` folders afterward.
 - WebGUI campaign-board drag/drop should use pointer-driven sorting rather than native `draggable`; this keeps mouse-wheel scroll working during drag and computes insertion from nearest list/item centers.
-- WebGUI top-left save status should read persisted `miner_apply_required.json` state on refresh; do not overwrite reload/restart-required status with `Idle` after startup.
-- Multi-instance Docker plan is captured in `plan.md`: keep `docker-compose.yml` for single deploy, add `docker-compose-multi.yml` plus interactive `management.sh`, isolate per-instance files under `state/<instance>`, and share derived cache assets through `shared-cache/`.
+- The header status tag reports saves and refreshes only; the reload reminder lives in the banner fed by `/api/miner/status` `reload_required`. Do not duplicate it in the tag.
 - Multi-instance create flow should let new instances auto-create settings/state and cookies through remote login; do not copy root-level `settings.json` or `cookies.jar` by default. Keep the initial WebGUI port range configurable near the top of `management.sh`.
 - Multi-instance path support uses `TWITCH_MINER_STATE_DIR` for account/runtime files and `TWITCH_MINER_CACHE_DIR` for derived image cache; single-instance fallback keeps root state and honors legacy `cache/mapping.json` if present.
-- `python -m compileall constants.py settings.py drop_tracker.py inventory.py twitch.py web/server.py main.py cache.py utils.py` and `node --check web/static/app.js` pass after the multi-instance path/compose/manager implementation; Docker/Bash validation requires a host with those tools installed.
-- README now documents that `docker-compose.yml` stays single-instance and `management.sh` plus `docker-compose-multi.yml` drive isolated `state/<instance>` deployments with shared derived cache under `shared-cache/`.
+- Docker/Bash validation of the compose and `management.sh` scripts requires a host with those tools installed.
 
 ## 2026-05-31
 - Multi compose mounts `/app` read-only, so dev-only translation template writes to `lang/English.json` must be best-effort; ignore `EROFS`/permission errors during `Translator` startup.
@@ -107,7 +103,10 @@
 
 ## 2026-10-29
 - WebGUI review pass (`web/static/*`, `web/server.py`). Reproduced on the original page with a headless browser, then fixed: the console re-set its text every 5s, which jumped the scroll position to the bottom and cleared any text selection even when the log had not changed; every tracker SSE message re-rendered the boards, which replayed the card entrance animation and detached the card being dragged (a claim arriving mid-drag lost the drag).
-- Board redraws now happen only when the tracker's claim count / last claim / mined game / state changes (`trackerBoardKey`) and are deferred while a drag is active (`state.boardsDirty`, flushed in `clearPointerDrag`). Entrance animation is opt-in (`state.animateBoards`, class `enter`). Do not call `renderBoards()` from a per-minute path without going through that key.
+- Board redraws now happen only when the tracker's claim count / last claim / mined game / state changes (`trackerBoardKey`) and are deferred while a drag is active (`state.boardsDirty`, flushed in `clearPointerDrag`). Do not call `renderBoards()` from a per-minute path without going through that key.
+- Boards keep one keyed card per game (`listCards`): a card rebuilds only when `cardKey` changes and search/filter toggles `hidden`. Add any new card input to `cardKey`.
+- `gameStatus()` is memoized per render pass; a new render entry point must call `resetStatusCache()` first, or cards keep stale deadlines and mining state.
+- Moving a focused DOM node with `insertBefore` blurs it in Chromium; restore focus after the card is positioned, not before.
 - Console polls only redraw while the reader is at the bottom and has no selection inside the log; otherwise `state.logsBehind` is set and the "Jump to latest" button resumes. Log lines are built with `textContent` only (log text is untrusted); keep it that way. `navigator.clipboard` needs a secure context and the page is normally plain http on a LAN, so `copyToClipboard` falls back to `execCommand`.
 - `/api/logs` now tails from the end of the file in blocks instead of `readlines()` (the log grows for as long as the container runs and is polled every 5s), returns `modified`, and accepts `limit` up to 1000.
 - Campaign cache additions (`serialize_campaign`, games list): `starts_at`, `ends_at`, `linked` (`null` when Twitch does not say, so the page never claims "not linked" without evidence), `link_url`, and per-game `image_url` (`boxArtURL`). Caches written before this lack them; the page degrades (no deadline badges, stats show `-`) and the Campaign Sync card asks for one more refresh.
@@ -147,3 +146,4 @@
 
 ### 2026-12-04
 - Log only approved metadata on Twitch requests and retries. Signed playlist URLs and exception messages can contain credentials. https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude
+- Hand-written fixture `settings.json`: `exclude` must be `{"__type": "set", "data": [...]}` and `priority_mode` `{"__type": "PriorityMode", "data": <int>}`; `merge_json` resets other types to defaults.

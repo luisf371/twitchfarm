@@ -39,6 +39,7 @@ const state = {
   claimsKey: "",
   filterQuery: "",
   statusFilter: "all",
+  hideStale: false,
   mobileBoard: "priority",
   logData: null,
   logEntries: [],
@@ -53,9 +54,25 @@ const state = {
   dragPlacement: null,
   pointerDrag: null,
   boardsDirty: false,
-  animateBoards: true,
   expandedGames: new Set(),
 };
+
+// Lookups derived from the campaign cache and the tracker. They are rebuilt when
+// that data changes, so a render pass does not rescan every campaign for every
+// game. `status` is cleared at the start of each render pass instead, because it
+// also depends on the clock.
+const index = {
+  gameByName: new Map(),
+  campaignsByGame: new Map(),
+  search: new Map(),
+  claimedDropIds: new Set(),
+  currentDropId: null,
+  miningGame: null,
+  status: new Map(),
+};
+
+// list element → Map(game name → { li, key }), see renderList
+const listCards = new Map();
 
 const PRIORITY_MODES = [
   {
@@ -95,7 +112,27 @@ const COLUMN_LABELS = {
   blocked: "Blocked",
 };
 
+const COLUMN_CONTROLS = {
+  priority: [
+    { label: "Normal", style: "secondary", action: "normal" },
+    { label: "Block", style: "warn", action: "block" },
+  ],
+  normal: [
+    { label: "Priority", style: "primary", action: "priority" },
+    { label: "Block", style: "warn", action: "block" },
+  ],
+  blocked: [
+    { label: "Priority", style: "primary", action: "priority" },
+    { label: "Normal", style: "secondary", action: "normal" },
+  ],
+};
+
 const ACTIVE_TAB_STORAGE_KEY = "twitchDropsControl.activeTab";
+const HIDE_STALE_STORAGE_KEY = "twitchDropsControl.hideStale";
+// A stale game is one in Priority or Blocked that the latest Twitch campaign list
+// does not mention. It stays assigned so a surprise campaign is mined at once.
+const STALE_HINT =
+  "Not in the latest Twitch campaign list. It stays in this list, so a surprise campaign is mined right away.";
 const DRAG_ACTIVATION_PX = 6;
 const DRAG_LIST_HIT_PADDING = 36;
 const DRAG_LIST_VERTICAL_PADDING = 120;
@@ -106,24 +143,31 @@ const DRAG_INTERACTIVE_SELECTOR =
 const elements = {
   tabButtons: Array.from(document.querySelectorAll("[role='tab'][data-tab]")),
   tabPanels: Array.from(document.querySelectorAll("[role='tabpanel'][data-panel]")),
+  boards: document.getElementById("boards"),
   priorityList: document.getElementById("priorityList"),
   normalList: document.getElementById("normalList"),
   blockedList: document.getElementById("blockedList"),
   priorityCount: document.getElementById("priorityCount"),
   normalCount: document.getElementById("normalCount"),
   blockedCount: document.getElementById("blockedCount"),
+  switchPriorityCount: document.getElementById("switchPriorityCount"),
+  switchNormalCount: document.getElementById("switchNormalCount"),
+  switchBlockedCount: document.getElementById("switchBlockedCount"),
+  priorityNote: document.getElementById("priorityNote"),
+  normalNote: document.getElementById("normalNote"),
+  blockedNote: document.getElementById("blockedNote"),
   statItemsLeft: document.getElementById("statItemsLeft"),
   statEndingSoon: document.getElementById("statEndingSoon"),
   statClaimedToday: document.getElementById("statClaimedToday"),
   statClaimedTotal: document.getElementById("statClaimedTotal"),
   saveStatus: document.getElementById("saveStatus"),
   priorityMode: document.getElementById("priorityMode"),
+  priorityModeTooltip: document.getElementById("priorityModeTooltip"),
   mineAll: document.getElementById("mineAll"),
   enableBadgesEmotes: document.getElementById("enableBadgesEmotes"),
   refreshButtons: Array.from(document.querySelectorAll("[data-refresh-drops]")),
   refreshMeta: document.getElementById("refreshMeta"),
   campaignRefreshMeta: document.getElementById("campaignRefreshMeta"),
-  refreshTrackerBtn: document.getElementById("refreshTrackerBtn"),
   trackerUpdated: document.getElementById("trackerUpdated"),
   trackerChip: document.getElementById("trackerChip"),
   trackerNote: document.getElementById("trackerNote"),
@@ -144,7 +188,7 @@ const elements = {
   queueMeta: document.getElementById("queueMeta"),
   queueEditBtn: document.getElementById("queueEditBtn"),
   syncHint: document.getElementById("syncHint"),
-  accountPill: document.getElementById("accountPill"),
+  accountTag: document.getElementById("accountTag"),
   accountText: document.getElementById("accountText"),
   authLink: document.getElementById("authLink"),
   loginCard: document.getElementById("loginCard"),
@@ -156,15 +200,9 @@ const elements = {
   gameSearch: document.getElementById("gameSearch"),
   showFilter: document.getElementById("showFilter"),
   boardSwitch: document.getElementById("boardSwitch"),
-  boards: document.getElementById("boards"),
-  priorityNote: document.getElementById("priorityNote"),
-  normalNote: document.getElementById("normalNote"),
-  blockedNote: document.getElementById("blockedNote"),
-  switchPriorityCount: document.getElementById("switchPriorityCount"),
-  switchNormalCount: document.getElementById("switchNormalCount"),
-  switchBlockedCount: document.getElementById("switchBlockedCount"),
+  staleActions: document.getElementById("staleActions"),
+  hideStaleBtn: document.getElementById("hideStaleBtn"),
   clearStaleBtn: document.getElementById("clearStaleBtn"),
-  priorityModeTooltip: document.getElementById("priorityModeTooltip"),
   consoleMeta: document.getElementById("consoleMeta"),
   consoleOutput: document.getElementById("consoleOutput"),
   consoleLive: document.getElementById("consoleLive"),
@@ -195,8 +233,20 @@ const CLAIMS_PAGE = 20;
 const QUEUE_LIMIT = 8;
 const CACHE_STALE_MS = 24 * 3600000;
 
+// Intl formatters are expensive to create, so the page keeps one of each.
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+const DAY_FORMAT = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+});
+
 // tone: idle | busy | ok | warn | error. Errors also raise a toast, since the
-// status pill alone is easy to miss while working further down a list.
+// status tag alone is easy to miss while working further down a list.
 function setStatus(message, tone = "idle") {
   elements.saveStatus.textContent = message;
   elements.saveStatus.title = message;
@@ -252,10 +302,9 @@ function pendingApplyStatusMessage(status = state.minerStatus) {
   return status.reload_required ? "Saved changes require a miner reload." : null;
 }
 
-// Amber while saved changes still wait for the miner, otherwise the given resting message.
+// The tag reports saves and refreshes. A pending reload is the banner's job.
 function setPendingApplyStatus(restingMessage) {
-  const pending = pendingApplyStatusMessage();
-  setStatus(pending || restingMessage, pending ? "warn" : restingMessage === "Idle" ? "idle" : "ok");
+  setStatus(restingMessage, restingMessage === "Idle" ? "idle" : "ok");
 }
 
 function renderMinerStatus() {
@@ -267,7 +316,8 @@ function renderMinerStatus() {
   elements.applyBanner.hidden = !notice;
   elements.applyBannerText.textContent = notice || "";
   setMinerControlsDisabled(state.minerActionInFlight || Boolean(state.minerWaitId));
-  elements.minerControlMeta.textContent = state.minerNote || notice || "Miner controls are ready.";
+  elements.minerControlMeta.hidden = !state.minerNote;
+  elements.minerControlMeta.textContent = state.minerNote;
 }
 
 async function loadMinerStatus() {
@@ -320,7 +370,7 @@ async function queueMinerAction(action) {
   if (
     action === "restart" &&
     !window.confirm(
-      "Full Restart makes the miner process exit. It only comes back if something " +
+      "Full restart makes the miner process exit. It only comes back if something " +
         "restarts it, such as the restart policy in the bundled Docker compose files. Continue?"
     )
   ) {
@@ -329,11 +379,12 @@ async function queueMinerAction(action) {
   state.minerActionInFlight = true;
   state.minerNote = "";
   renderMinerStatus();
-  setStatus(`${label} queued...`, "busy");
   try {
     const status = await loadMinerStatus();
+    // Early returns below leave the status tag on whatever it said before.
     if (status.pending_id && !window.confirm("Replace the pending miner request?")) return;
     if (!await flushNormalOrder() || !await flushSettings()) return;
+    setStatus(`${label} queued...`, "busy");
     const result = await fetchJson(`/api/miner/${action}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -363,6 +414,22 @@ function saveActiveTab(tabName) {
     window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tabName);
   } catch {
     // Local storage can be disabled; tab navigation should still work.
+  }
+}
+
+function loadHideStale() {
+  try {
+    return window.localStorage.getItem(HIDE_STALE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveHideStale() {
+  try {
+    window.localStorage.setItem(HIDE_STALE_STORAGE_KEY, state.hideStale ? "1" : "0");
+  } catch {
+    // Local storage can be disabled; hiding still works for this page.
   }
 }
 
@@ -413,8 +480,8 @@ function updateTimeLabel(el) {
   }
 }
 
-function refreshTimeLabels(root = document) {
-  for (const el of root.querySelectorAll("[data-ago], [data-until]")) {
+function refreshTimeLabels() {
+  for (const el of document.querySelectorAll("[data-ago], [data-until]")) {
     updateTimeLabel(el);
   }
 }
@@ -439,34 +506,23 @@ function createUntilLabel(iso, { prefix = "", suffix = "", done = "Ended", class
 }
 
 function updateRefreshMeta() {
-  if (!state.refreshedAt) {
-    elements.refreshMeta.textContent = "Last refreshed: never";
-    elements.campaignRefreshMeta.textContent = "Last refreshed: never";
-    return;
+  let label = "Last refreshed: never";
+  if (state.refreshedAt) {
+    const refreshed = new Date(state.refreshedAt);
+    if (Number.isNaN(refreshed.getTime())) {
+      label = "Last refreshed: unknown";
+    } else {
+      const count = state.unavailableCampaigns;
+      const unavailable = count ? ` · ${count} ${count === 1 ? "campaign" : "campaigns"} unavailable` : "";
+      label = `Last refreshed: ${DATE_TIME_FORMAT.format(refreshed)} (${formatRelativeTime(refreshed)})${unavailable}`;
+    }
   }
-
-  const refreshed = new Date(state.refreshedAt);
-  if (Number.isNaN(refreshed.getTime())) {
-    elements.refreshMeta.textContent = "Last refreshed: unknown";
-    elements.campaignRefreshMeta.textContent = "Last refreshed: unknown";
-    return;
-  }
-
-  const absolute = new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(refreshed);
-  const relative = formatRelativeTime(refreshed);
-  const count = state.unavailableCampaigns;
-  const unavailable = count ? ` · ${count} ${count === 1 ? "campaign" : "campaigns"} unavailable` : "";
-  const label = `Last refreshed: ${absolute} (${relative})${unavailable}`;
   elements.refreshMeta.textContent = label;
   elements.campaignRefreshMeta.textContent = label;
 }
 
 // Games the miner may pick from: Priority only mode mines just the Priority list.
-function minableGames() {
-  const lists = normalizeLists();
+function minableGames(lists) {
   const names =
     state.settings.priority_mode === "PRIORITY_ONLY"
       ? lists.priority
@@ -482,10 +538,10 @@ function claimedWithin(ms) {
   }).length;
 }
 
-function updateDashboardStats() {
+function updateDashboardStats(lists) {
   let itemsLeft = 0;
   let endingSoon = 0;
-  for (const name of minableGames()) {
+  for (const name of minableGames(lists)) {
     const status = gameStatus(name);
     itemsLeft += status.left;
     if (status.endsAt && Date.parse(status.endsAt) - Date.now() < SOON_MS) {
@@ -499,7 +555,7 @@ function updateDashboardStats() {
   const deadlinesKnown = state.campaigns.some((campaign) => campaign.ends_at);
   elements.statEndingSoon.textContent = deadlinesKnown ? endingSoon : "-";
   elements.statEndingSoon.title = deadlinesKnown ? "" : "Refresh from Twitch to load deadlines";
-  elements.statClaimedToday.textContent = claimedWithin(24 * 3600000);
+  elements.statClaimedToday.textContent = claimedWithin(SOON_MS);
   elements.statClaimedTotal.textContent = claims.length;
 }
 
@@ -531,7 +587,7 @@ function renderSetup() {
   if (!show) return;
 
   const firstOpen = steps.findIndex((step) => !step.done);
-  elements.setupSteps.innerHTML = "";
+  elements.setupSteps.replaceChildren();
   steps.forEach((step, index) => {
     const li = document.createElement("li");
     li.className = step.done ? "done" : index === firstOpen ? "current" : "";
@@ -561,7 +617,7 @@ function renderSetup() {
   });
 }
 
-function createQueueItem(name, index, stale) {
+function createQueueItem(name, rank, stale) {
   const status = gameStatus(name);
   const li = document.createElement("li");
   li.className = [
@@ -571,9 +627,9 @@ function createQueueItem(name, index, stale) {
     stale ? "stale" : "",
   ].filter(Boolean).join(" ");
 
-  const rank = document.createElement("span");
-  rank.className = "queue-rank";
-  rank.textContent = index + 1;
+  const rankEl = document.createElement("span");
+  rankEl.className = "queue-rank";
+  rankEl.textContent = rank;
 
   const main = document.createElement("div");
   main.className = "queue-main";
@@ -600,20 +656,21 @@ function createQueueItem(name, index, stale) {
   const side = document.createElement("div");
   side.className = "queue-side";
   if (stale) {
-    side.appendChild(createBadge("Stale", "muted", "Not in the latest Twitch campaign list"));
+    side.appendChild(createBadge("Stale", "muted", STALE_HINT));
   }
   for (const badge of gameBadges(status, 2)) {
     side.appendChild(badge);
   }
-  li.append(rank, main, side);
+  li.append(rankEl, main, side);
   return li;
 }
 
-function renderQueue() {
-  const lists = normalizeLists();
+// The rank is the position in the saved Priority list, the same number the
+// Priority board shows, so the queue and the board agree after filtering.
+function renderQueue(lists) {
   const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
   elements.queueMeta.textContent = mode ? mode.queueNote : "In mining order";
-  elements.queueList.innerHTML = "";
+  elements.queueList.replaceChildren();
 
   if (lists.priority.length === 0) {
     const empty = document.createElement("li");
@@ -626,10 +683,21 @@ function renderQueue() {
     return;
   }
 
-  lists.priority.slice(0, QUEUE_LIMIT).forEach((name, index) => {
-    elements.queueList.appendChild(createQueueItem(name, index, lists.stale.has(name)));
-  });
-  const hidden = lists.priority.length - QUEUE_LIMIT;
+  const queued = lists.priority.filter((name) => !(state.hideStale && lists.stale.has(name)));
+  if (queued.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "empty-state";
+    empty.textContent = "Every Priority game is stale. Show stale to see them.";
+    elements.queueList.appendChild(empty);
+    return;
+  }
+
+  for (const name of queued.slice(0, QUEUE_LIMIT)) {
+    elements.queueList.appendChild(
+      createQueueItem(name, lists.priority.indexOf(name) + 1, lists.stale.has(name))
+    );
+  }
+  const hidden = queued.length - QUEUE_LIMIT;
   if (hidden > 0) {
     const more = document.createElement("li");
     more.className = "queue-more";
@@ -644,17 +712,18 @@ function renderSyncHint() {
   const needsDeadlines = state.campaigns.length > 0 && !state.campaigns.some((c) => c.ends_at);
   elements.syncHint.classList.toggle("warn", Boolean(old) || needsDeadlines);
   elements.syncHint.textContent = !refreshed
-    ? "Load campaigns once so the Campaigns tab has games to list. The miner fetches its own data separately."
+    ? "Load campaigns once so the Campaigns tab has games to list. The miner loads its own data."
     : old
       ? "This list is more than a day old. Refresh to pick up new campaigns."
       : needsDeadlines
         ? "Refresh once more to load campaign deadlines and account link status."
-        : "Updates the games listed on the Campaigns tab. The miner fetches its own data separately.";
+        : "Only the Campaigns tab uses this list. The miner loads its own data.";
 }
 
 function renderDashboardPanels() {
-  updateDashboardStats();
-  renderQueue();
+  const lists = normalizeLists();
+  updateDashboardStats(lists);
+  renderQueue(lists);
   renderSetup();
   renderSyncHint();
   // the idle hint depends on the saved Priority list
@@ -682,27 +751,80 @@ async function loadSettings() {
   return settings;
 }
 
+// Group campaigns by game and build one lowercased search string per game, so
+// filtering by search does not walk every campaign on every keystroke.
+function reindexCampaigns() {
+  index.gameByName = new Map(state.games.map((game) => [game.name, game]));
+  index.campaignsByGame = new Map(state.games.map((game) => [game.name, []]));
+  for (const campaign of state.campaigns) {
+    const name = campaign.game?.name;
+    if (!name) continue;
+    const campaigns = index.campaignsByGame.get(name);
+    if (campaigns) {
+      campaigns.push(campaign);
+    } else {
+      index.campaignsByGame.set(name, [campaign]);
+    }
+  }
+  index.search = new Map();
+  for (const [name, campaigns] of index.campaignsByGame) {
+    const parts = [name, index.gameByName.get(name)?.id];
+    for (const campaign of campaigns) {
+      parts.push(campaign.name, campaign.status);
+      for (const drop of campaign.drops || []) {
+        parts.push(drop.name);
+        for (const reward of drop.rewards || []) {
+          parts.push(reward?.name);
+        }
+      }
+    }
+    index.search.set(name, parts.filter(Boolean).join(" ").toLowerCase());
+  }
+}
+
 function applyDropsData(data, useSavedOrder) {
   state.games = data.games || [];
   state.campaigns = data.campaigns || [];
   state.refreshedAt = data.refreshed_at || null;
   state.unavailableCampaigns = data.unavailable_campaigns || 0;
+  reindexCampaigns();
   if (useSavedOrder && !state.normalOrderDirty && !state.normalOrderSaveInFlight) {
-    const known = new Set(state.games.map((game) => game.name));
     state.savedNormalOrder = data.normal_order || [];
-    state.normalOrder = unique(state.savedNormalOrder).filter((name) => known.has(name));
+    state.normalOrder = unique(state.savedNormalOrder).filter((name) => index.gameByName.has(name));
   }
   if (updateNormalOrder()) {
     scheduleNormalOrderSave();
   }
   updateRefreshMeta();
-  renderTracker();
 }
 
 async function loadDrops() {
-  const savedOrder = state.savedNormalOrder;
+  const before = state.savedNormalOrder;
   const data = await fetchJson("/api/drops");
-  applyDropsData(data, savedOrder === state.savedNormalOrder);
+  // a normal-order save that finished during this fetch holds the newer order
+  applyDropsData(data, before === state.savedNormalOrder);
+}
+
+function applyTracker(tracker) {
+  state.tracker = tracker && typeof tracker === "object" ? tracker : { current: null, claims: [] };
+  index.claimedDropIds = new Set(
+    (state.tracker.claims || []).map((claim) => claim?.drop?.id).filter(Boolean)
+  );
+  index.currentDropId = state.tracker.current?.drop?.id || null;
+  resetStatusCache();
+}
+
+async function loadDropTracker() {
+  applyTracker(await fetchJson("/api/drop-tracker"));
+}
+
+// A fresh pass may cross a campaign deadline or the tracker going stale, so the
+// clock-dependent parts are recomputed once per pass and reused within it.
+function resetStatusCache() {
+  index.status.clear();
+  const current = state.tracker?.current;
+  index.miningGame =
+    trackerState() === "mining" && current?.game?.name ? current.game.name : null;
 }
 
 async function refreshDrops() {
@@ -734,6 +856,7 @@ async function updateRefreshJob(job) {
 
   if (job.status === "complete") {
     await loadDrops();
+    renderTracker();
     renderBoards();
     const incomplete = state.unavailableCampaigns > 0;
     setStatus(job.message, incomplete ? "warn" : "ok");
@@ -781,7 +904,7 @@ function pollRefreshJob(token) {
 function buildPriorityModeHelp() {
   const tooltip = elements.priorityModeTooltip;
   if (!tooltip) return;
-  tooltip.innerHTML = "";
+  tooltip.replaceChildren();
   const heading = document.createElement("strong");
   heading.textContent = "Priority modes";
   tooltip.appendChild(heading);
@@ -795,33 +918,37 @@ function buildPriorityModeHelp() {
   }
 }
 
+function buildSettingsControls() {
+  elements.priorityMode.replaceChildren();
+  for (const mode of PRIORITY_MODES) {
+    const option = document.createElement("option");
+    option.value = mode.value;
+    option.textContent = mode.label;
+    elements.priorityMode.appendChild(option);
+  }
+  buildPriorityModeHelp();
+  syncSettingsControls();
+}
+
+function syncSettingsControls() {
+  elements.priorityMode.value = state.settings.priority_mode;
+  updatePriorityModeTitle();
+  elements.mineAll.checked = Boolean(state.settings.mine_all);
+  elements.enableBadgesEmotes.checked = Boolean(state.settings.enable_badges_emotes);
+}
+
 function updatePriorityModeTitle() {
   const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
   elements.priorityMode.title = mode ? mode.description : "";
 }
 
-function buildSettingsControls() {
-  elements.priorityMode.innerHTML = "";
-  for (const mode of PRIORITY_MODES) {
-    const option = document.createElement("option");
-    option.value = mode.value;
-    option.textContent = mode.label;
-    option.title = mode.description;
-    elements.priorityMode.appendChild(option);
-  }
-  elements.priorityMode.value = state.settings.priority_mode;
-  updatePriorityModeTitle();
-  buildPriorityModeHelp();
-  elements.mineAll.checked = Boolean(state.settings.mine_all);
-  elements.enableBadgesEmotes.checked = Boolean(state.settings.enable_badges_emotes);
-}
-
 function updateNormalOrder() {
   const before = state.normalOrder.join("\n");
-  const currentNames = state.games.map((game) => game.name);
-  const known = new Set(currentNames);
-  const remaining = currentNames
-    .filter((name) => !state.normalOrder.includes(name))
+  const known = index.gameByName;
+  const listed = new Set(state.normalOrder);
+  const remaining = state.games
+    .map((game) => game.name)
+    .filter((name) => !listed.has(name))
     .sort((a, b) => a.localeCompare(b));
   state.normalOrder = state.normalOrder.filter((name) => known.has(name)).concat(remaining);
   return state.normalOrder.join("\n") !== before;
@@ -830,16 +957,14 @@ function updateNormalOrder() {
 function normalizeLists() {
   const priority = unique(state.settings.priority || []);
   const exclude = unique(state.settings.exclude || []);
-  const excluded = new Set(exclude);
-  const prioritized = new Set(priority);
-  const normalNames = state.games
-    .map((game) => game.name)
-    .filter((name) => !prioritized.has(name) && !excluded.has(name));
-  const normal = state.normalOrder.filter((name) => normalNames.includes(name));
-  const known = new Set(state.games.map((game) => game.name));
+  const assigned = new Set([...priority, ...exclude]);
+  const normalNames = new Set(
+    state.games.map((game) => game.name).filter((name) => !assigned.has(name))
+  );
+  const normal = state.normalOrder.filter((name) => normalNames.has(name));
   const stale = new Set(
     state.refreshedAt
-      ? priority.concat(exclude).filter((name) => !known.has(name))
+      ? priority.concat(exclude).filter((name) => !index.gameByName.has(name))
       : []
   );
 
@@ -857,36 +982,8 @@ function getColumnForGame(name) {
   return COLUMNS.normal;
 }
 
-function createChip(label, className, handler) {
-  const button = document.createElement("button");
-  button.className = `chip ${className}`.trim();
-  button.type = "button";
-  button.textContent = label;
-  button.addEventListener("click", handler);
-  return button;
-}
-
-function createStaleRemoveButton(name) {
-  const button = document.createElement("button");
-  button.className = "stale-remove";
-  button.type = "button";
-  button.textContent = "x";
-  button.title = `Remove ${name}`;
-  button.setAttribute("aria-label", `Remove stale game ${name}`);
-  button.addEventListener("click", () => removeGame(name));
-  return button;
-}
-
-function getClaimedDropIds() {
-  return new Set(
-    (state.tracker?.claims || [])
-      .map((claim) => claim?.drop?.id)
-      .filter(Boolean)
-  );
-}
-
 function campaignsForGame(name) {
-  return state.campaigns.filter((campaign) => campaign.game?.name === name);
+  return index.campaignsByGame.get(name) || [];
 }
 
 function rewardsForDrop(drop) {
@@ -927,7 +1024,7 @@ function isDropMined(drop, claimedDropIds) {
 
 function currentDropProgress(drop) {
   const current = state.tracker?.current;
-  if (!current?.drop?.id || current.drop.id !== drop.id) return null;
+  if (!index.currentDropId || index.currentDropId !== drop.id) return null;
   const percent = Number(current.progress?.percent || 0);
   return Math.round(Math.max(0, Math.min(percent, 1)) * 100);
 }
@@ -960,17 +1057,14 @@ function campaignDisplayStatus(campaign, summary) {
 }
 
 function gameCampaignSummary(name) {
-  const claimedDropIds = getClaimedDropIds();
   const campaigns = campaignsForGame(name);
-  return campaigns.reduce(
-    (summary, campaign) => {
-      const campaignSummary = campaignItemSummary(campaign, claimedDropIds);
-      summary.mined += campaignSummary.mined;
-      summary.total += campaignSummary.total;
-      return summary;
-    },
-    { campaigns, mined: 0, total: 0, claimedDropIds }
-  );
+  const summary = { campaigns, mined: 0, total: 0, claimedDropIds: index.claimedDropIds };
+  for (const campaign of campaigns) {
+    const items = campaignItemSummary(campaign, summary.claimedDropIds);
+    summary.mined += items.mined;
+    summary.total += items.total;
+  }
+  return summary;
 }
 
 function soonestTime(values) {
@@ -1005,12 +1099,11 @@ function campaignSkipReason(campaign) {
 }
 
 function isMiningGame(name) {
-  const current = state.tracker?.current;
-  return Boolean(current) && current.game?.name === name && trackerState() === "mining";
+  return index.miningGame === name;
 }
 
 function gameImageUrl(name) {
-  return state.games.find((game) => game.name === name)?.image_url || "";
+  return index.gameByName.get(name)?.image_url || "";
 }
 
 // Twitch box art URLs end in -WIDTHxHEIGHT.ext (the miner strips the same suffix) and the
@@ -1022,35 +1115,51 @@ function sizedBoxArt(url, width, height) {
 
 // Everything a game card needs to say about a game, from the cached campaigns,
 // the saved toggles and the live tracker.
-function gameStatus(name) {
-  const summary = gameCampaignSummary(name);
+function computeGameStatus(name) {
+  const claimedDropIds = index.claimedDropIds;
+  const campaigns = campaignsForGame(name);
   const now = Date.now();
-  const open = summary.campaigns.filter((campaign) => {
-    const items = campaignItemSummary(campaign, summary.claimedDropIds);
+  const summary = { campaigns, mined: 0, total: 0, claimedDropIds };
+  const open = [];
+  const active = [];
+  let left = 0;
+  campaigns.forEach((campaign) => {
+    const items = campaignItemSummary(campaign, claimedDropIds);
+    summary.mined += items.mined;
+    summary.total += items.total;
     const ended = campaign.ends_at && Date.parse(campaign.ends_at) <= now;
-    return !ended && !(items.total > 0 && items.mined >= items.total);
+    if (ended || (items.total > 0 && items.mined >= items.total)) return;
+    open.push(campaign);
+    if (campaign.status === "UPCOMING") return;
+    active.push(campaign);
+    left += items.total - items.mined;
   });
-  const active = open.filter((campaign) => campaign.status !== "UPCOMING");
-  const left = active.reduce((sum, campaign) => {
-    const items = campaignItemSummary(campaign, summary.claimedDropIds);
-    return sum + items.total - items.mined;
-  }, 0);
   const done = summary.total > 0 && summary.mined >= summary.total;
+  let skipReason = "";
+  if (open.length > 0 && open.every((campaign) => campaignSkipReason(campaign))) {
+    skipReason = campaignSkipReason(open[0]);
+  }
   return {
     summary,
     open,
     left,
     done,
-    expired: !done && summary.campaigns.length > 0 && open.length === 0,
+    expired: !done && campaigns.length > 0 && open.length === 0,
     endsAt: soonestTime(active.map((campaign) => campaign.ends_at)),
     startsAt:
       active.length === 0 ? soonestTime(open.map((campaign) => campaign.starts_at)) : null,
-    skipReason:
-      open.length > 0 && open.every((campaign) => campaignSkipReason(campaign))
-        ? campaignSkipReason(open[0])
-        : "",
+    skipReason,
     mining: isMiningGame(name),
   };
+}
+
+function gameStatus(name) {
+  let status = index.status.get(name);
+  if (!status) {
+    status = computeGameStatus(name);
+    index.status.set(name, status);
+  }
+  return status;
 }
 
 function createBadge(text, className, title = "") {
@@ -1108,11 +1217,8 @@ function createCampaignToggle(name, expanded) {
   button.className = "campaign-toggle";
   button.type = "button";
   button.textContent = "›";
+  button.dataset.action = "toggle";
   setCampaignToggleState(button, name, expanded);
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    toggleGameExpansion(name, button);
-  });
   return button;
 }
 
@@ -1168,7 +1274,7 @@ function collapseCampaignDetails(li) {
     }
   };
   wrap.addEventListener("transitionend", remove, { once: true });
-  setTimeout(remove, 360);
+  setTimeout(remove, 240);
 }
 
 function createRewardPill(drop, reward, claimedDropIds) {
@@ -1305,140 +1411,240 @@ function createGameArt(name) {
   return image;
 }
 
-function renderList(listEl, items, controls, column, options = {}) {
-  listEl.innerHTML = "";
-  listEl.dataset.column = column;
+function createChip(label, className, action) {
+  const button = document.createElement("button");
+  button.className = `chip ${className}`.trim();
+  button.type = "button";
+  button.textContent = label;
+  button.dataset.action = action;
+  return button;
+}
 
-  if (items.length === 0 && options.emptyText) {
-    const empty = document.createElement("li");
-    empty.className = "list-empty";
-    empty.textContent = options.emptyText;
-    listEl.appendChild(empty);
-    return;
+function createCard(name, column, { isStale, rank, withReorder, expanded }) {
+  const status = gameStatus(name);
+  const summary = status.summary;
+  const hasCampaigns = summary.campaigns.length > 0;
+  const li = document.createElement("li");
+  li.className = [
+    "list-item",
+    isStale ? "stale" : "",
+    expanded ? "expanded" : "",
+    status.mining ? "mining" : "",
+    status.done ? "done" : "",
+  ].filter(Boolean).join(" ");
+  li.dataset.name = name;
+  li.dataset.column = column;
+
+  const head = document.createElement("div");
+  head.className = "item-head";
+  const art = createGameArt(name);
+  if (art) head.appendChild(art);
+  const info = document.createElement("div");
+  info.className = "item-info";
+
+  const row = document.createElement("div");
+  row.className = "item-row";
+  const heading = document.createElement("span");
+  heading.className = "item-title";
+  if (rank) {
+    const rankEl = document.createElement("span");
+    rankEl.className = "rank";
+    rankEl.textContent = `#${rank}`;
+    heading.appendChild(rankEl);
+  }
+  const title = document.createElement("span");
+  title.className = "game-name";
+  title.textContent = name;
+  heading.appendChild(title);
+  row.appendChild(heading);
+  if (hasCampaigns) {
+    const itemSummary = document.createElement("span");
+    itemSummary.className =
+      `item-summary ${itemCountClass(summary.mined, summary.total)}`;
+    itemSummary.textContent = itemCountText(summary.mined, summary.total);
+    row.appendChild(itemSummary);
+  }
+  if (isStale) {
+    row.appendChild(createBadge("Stale", "muted stale-badge", STALE_HINT));
+  }
+  info.appendChild(row);
+
+  // a blocked game is never mined, so why it would be skipped is beside the point
+  const badges = isStale
+    ? []
+    : gameBadges(status, Infinity, { skip: column !== COLUMNS.blocked });
+  if (badges.length > 0) {
+    const line = document.createElement("div");
+    line.className = "item-badges";
+    line.append(...badges);
+    info.appendChild(line);
+  }
+  head.appendChild(info);
+  if (hasCampaigns) {
+    head.appendChild(createCampaignToggle(name, expanded));
+  }
+  li.appendChild(head);
+
+  const actions = document.createElement("div");
+  actions.className = "item-actions";
+  if (withReorder) {
+    actions.append(
+      createChip("Up", "secondary", "up"),
+      createChip("Down", "secondary", "down")
+    );
+  }
+  for (const control of COLUMN_CONTROLS[column]) {
+    actions.appendChild(createChip(control.label, control.style, control.action));
+  }
+  if (isStale) {
+    actions.appendChild(createChip("Remove", "remove", "remove"));
+  }
+  li.appendChild(actions);
+
+  if (hasCampaigns && expanded) {
+    li.appendChild(buildCampaignDetailsWrap(summary, true));
+  }
+  return li;
+}
+
+// What a card shows. A card is rebuilt only when this changes; otherwise the
+// existing element is kept, so images stay decoded and nothing flickers.
+function cardKey(name, column, isStale, rank) {
+  const status = gameStatus(name);
+  const expanded = state.expandedGames.has(name);
+  const details = expanded
+    ? status.summary.campaigns
+        .map((campaign) => {
+          const items = campaignItemSummary(campaign, status.summary.claimedDropIds);
+          return `${items.mined}/${items.total}`;
+        })
+        .join(",") + `|${index.currentDropId}`
+    : "";
+  return [
+    state.refreshedAt,
+    state.settings.mine_all,
+    state.settings.enable_badges_emotes,
+    column,
+    rank,
+    isStale ? 1 : 0,
+    expanded ? 1 : 0,
+    status.mining ? 1 : 0,
+    status.done ? 1 : 0,
+    status.expired ? 1 : 0,
+    status.skipReason,
+    status.endsAt,
+    status.startsAt,
+    status.summary.campaigns.length,
+    status.summary.mined,
+    status.summary.total,
+    details,
+  ].join("|");
+}
+
+// One card per game per list. Games that left the list are dropped, cards whose
+// key changed are rebuilt in place, and the rest only move or hide.
+function renderList(listEl, names, column, { stale, rank = false, emptyText }) {
+  listEl.dataset.column = column;
+  let cards = listCards.get(listEl);
+  if (!cards) {
+    cards = new Map();
+    listCards.set(listEl, cards);
   }
 
-  items.forEach((name, index) => {
-    const isStale = options.stale && options.stale.has(name);
-    const status = gameStatus(name);
-    const summary = status.summary;
-    const hasCampaigns = summary.campaigns.length > 0;
-    const expanded = state.expandedGames.has(name);
-    const li = document.createElement("li");
-    li.className = [
-      "list-item",
-      isStale ? "stale" : "",
-      hasCampaigns ? "has-campaigns" : "",
-      expanded ? "expanded" : "",
-      status.mining ? "mining" : "",
-      status.done ? "done" : "",
-    ].filter(Boolean).join(" ");
-    li.dataset.name = name;
-    li.dataset.column = column;
-    if (options.animate) {
-      li.classList.add("enter");
-      li.style.animationDelay = `${Math.min(index * 20, 300)}ms`;
+  const keep = new Set(names);
+  for (const [name, card] of cards) {
+    if (!keep.has(name)) {
+      card.li.remove();
+      cards.delete(name);
     }
-    li.addEventListener("pointerdown", handleDragPointerDown);
-    li.addEventListener("pointermove", handleDragPointerMove);
-    li.addEventListener("pointerup", handleDragPointerUp);
-    li.addEventListener("pointercancel", handleDragPointerCancel);
+  }
+  listEl.querySelector(".list-empty")?.remove();
 
-    const head = document.createElement("div");
-    head.className = "item-head";
-    const art = createGameArt(name);
-    if (art) head.appendChild(art);
-    const info = document.createElement("div");
-    info.className = "item-info";
-
-    const row = document.createElement("div");
-    row.className = "item-row";
-    const heading = document.createElement("span");
-    heading.className = "item-title";
-    if (options.rank) {
-      // the position in the saved list, not in the filtered view
-      const rank = document.createElement("span");
-      rank.className = "rank";
-      rank.textContent = `#${state.settings.priority.indexOf(name) + 1}`;
-      heading.appendChild(rank);
+  let shown = 0;
+  let cursor = listEl.firstElementChild;
+  names.forEach((name, position) => {
+    const isStale = stale.has(name);
+    const showRank = rank ? position + 1 : 0;
+    const key = cardKey(name, column, isStale, showRank);
+    let card = cards.get(name);
+    if (!card) {
+      card = { li: null, key: null };
+      cards.set(name, card);
     }
-    const title = document.createElement("span");
-    title.className = "game-name";
-    title.textContent = name;
-    heading.appendChild(title);
-    row.appendChild(heading);
-    if (hasCampaigns) {
-      const itemSummary = document.createElement("span");
-      itemSummary.className =
-        `item-summary ${itemCountClass(summary.mined, summary.total)}`;
-      itemSummary.textContent = itemCountText(summary.mined, summary.total);
-      row.appendChild(itemSummary);
+    let focusedAction = null;
+    if (card.key !== key) {
+      // Keep keyboard users on the same button (Up/Down rebuild their own card).
+      focusedAction = card.li?.contains(document.activeElement)
+        ? document.activeElement.dataset.action
+        : null;
+      const oldLi = card.li;
+      const li = createCard(name, column, {
+        isStale,
+        rank: showRank,
+        withReorder: rank,
+        expanded: state.expandedGames.has(name),
+      });
+      if (oldLi) {
+        oldLi.replaceWith(li);
+      }
+      card.li = li;
+      card.key = key;
+      // the old element may be the one the position cursor points at
+      if (oldLi && cursor === oldLi) {
+        cursor = li;
+      }
     }
-    if (isStale) {
-      const badge = document.createElement("span");
-      badge.className = "stale-badge";
-      badge.textContent = "Stale";
-      row.appendChild(badge);
-      li.appendChild(createStaleRemoveButton(name));
+    const visible = matchesGameFilters(name) && !(state.hideStale && isStale);
+    card.li.hidden = !visible;
+    shown += visible ? 1 : 0;
+    if (card.li !== cursor) {
+      listEl.insertBefore(card.li, cursor);
+    } else {
+      cursor = cursor.nextElementSibling;
     }
-    info.appendChild(row);
-
-    // a blocked game is never mined, so why it would be skipped is beside the point
-    const badges = isStale
-      ? []
-      : gameBadges(status, Infinity, { skip: column !== COLUMNS.blocked });
-    if (badges.length > 0) {
-      const line = document.createElement("div");
-      line.className = "item-badges";
-      line.append(...badges);
-      info.appendChild(line);
+    // Moving a node blurs it, so focus is restored after the card is in place.
+    if (focusedAction) {
+      card.li.querySelector(`[data-action="${focusedAction}"]`)?.focus();
     }
-    head.appendChild(info);
-    li.appendChild(head);
-
-    const actions = document.createElement("div");
-    actions.className = "item-actions";
-
-    if (options.withReorder) {
-      actions.appendChild(
-        createChip("Up", "secondary", () => movePriority(name, -1))
-      );
-      actions.appendChild(
-        createChip("Down", "secondary", () => movePriority(name, 1))
-      );
-    }
-
-    for (const control of controls) {
-      actions.appendChild(
-        createChip(control.label, control.style, () => control.action(name))
-      );
-    }
-
-    li.appendChild(actions);
-    if (hasCampaigns) {
-      li.appendChild(createCampaignToggle(name, expanded));
-    }
-    if (hasCampaigns && expanded) {
-      li.appendChild(buildCampaignDetailsWrap(summary, true));
-    }
-    listEl.appendChild(li);
   });
+
+  if (names.length === 0 || shown === 0) {
+    const empty = document.createElement("li");
+    empty.className = "list-empty";
+    empty.textContent = emptyText;
+    listEl.appendChild(empty);
+  }
+  return shown;
 }
 
 function boardNotes() {
   const mode = PRIORITY_MODES.find((entry) => entry.value === state.settings.priority_mode);
   const priorityOnly = !mode || mode.value === "PRIORITY_ONLY";
   return {
-    priority: "Mined first, top to bottom. Drag cards or use Up and Down to reorder.",
+    priority: "",
     normal: priorityOnly
       ? "Ignored in Priority only mode. Move a game to Priority to mine it."
-      : `Mined after Priority, ${mode.normalRule}. Order here is only for your own sorting.`,
+      : `Mined after Priority, ${mode.normalRule}. The order here is only for your own sorting.`,
     normalTone: priorityOnly ? "warn" : "",
-    blocked: "Never mined, whatever the priority mode.",
+    blocked: "",
   };
+}
+
+function setBoardNote(el, text, tone = "") {
+  el.hidden = !text;
+  el.textContent = text;
+  el.dataset.tone = tone;
 }
 
 function isFiltering() {
   return state.filterQuery.trim().length > 0 || state.statusFilter !== "all";
+}
+
+function matchesGameSearch(name) {
+  const query = state.filterQuery.trim().toLowerCase();
+  if (!query) return true;
+  const haystack = index.search.get(name);
+  return (haystack ?? name.toLowerCase()).includes(query);
 }
 
 function matchesGameFilters(name) {
@@ -1473,6 +1679,12 @@ function updateBoardSwitch() {
   }
 }
 
+function updateStaleControls(stale) {
+  elements.staleActions.hidden = stale.size === 0;
+  elements.hideStaleBtn.textContent = `Hide stale (${stale.size})`;
+  elements.hideStaleBtn.setAttribute("aria-pressed", String(state.hideStale));
+}
+
 function renderBoards() {
   if (state.pointerDrag?.active) {
     // Rebuilding the lists mid-drag would detach the card being dragged.
@@ -1480,102 +1692,55 @@ function renderBoards() {
     return;
   }
   state.boardsDirty = false;
+  resetStatusCache();
 
   const lists = normalizeLists();
-  const visible = {
-    priority: lists.priority.filter(matchesGameFilters),
-    normal: lists.normal.filter(matchesGameFilters),
-    blocked: lists.blocked.filter(matchesGameFilters),
-  };
-  const animate = state.animateBoards;
-
-  renderList(
-    elements.priorityList,
-    visible.priority,
-    [
-      { label: "Normal", style: "secondary", action: moveToNormal },
-      { label: "Block", style: "warn", action: moveToBlocked },
-    ],
-    COLUMNS.priority,
-    {
-      withReorder: true,
+  const shown = {
+    priority: renderList(elements.priorityList, lists.priority, COLUMNS.priority, {
       rank: true,
       stale: lists.stale,
-      animate,
       emptyText: emptyBoardText(COLUMNS.priority, lists.priority.length),
-    }
-  );
-
-  renderList(
-    elements.normalList,
-    visible.normal,
-    [
-      { label: "Priority", style: "primary", action: moveToPriority },
-      { label: "Block", style: "warn", action: moveToBlocked },
-    ],
-    COLUMNS.normal,
-    {
+    }),
+    normal: renderList(elements.normalList, lists.normal, COLUMNS.normal, {
       stale: lists.stale,
-      animate,
       emptyText: emptyBoardText(COLUMNS.normal, lists.normal.length),
-    }
-  );
-
-  renderList(
-    elements.blockedList,
-    visible.blocked,
-    [
-      { label: "Priority", style: "primary", action: moveToPriority },
-      { label: "Normal", style: "secondary", action: moveToNormal },
-    ],
-    COLUMNS.blocked,
-    {
+    }),
+    blocked: renderList(elements.blockedList, lists.blocked, COLUMNS.blocked, {
       stale: lists.stale,
-      animate,
       emptyText: emptyBoardText(COLUMNS.blocked, lists.blocked.length),
-    }
-  );
+    }),
+  };
 
-  // Cards ease in once when they first appear; later redraws must stay still.
-  if (animate && visible.priority.length + visible.normal.length + visible.blocked.length > 0) {
-    state.animateBoards = false;
-  }
-
-  const filtered = isFiltering();
-  const countText = (column) =>
-    filtered ? `${visible[column].length}/${lists[column].length}` : lists[column].length;
+  const countText = (column) => {
+    const total = lists[column].length;
+    return shown[column] === total ? String(total) : `${shown[column]}/${total}`;
+  };
   for (const [column, label] of [
     ["priority", elements.priorityCount],
     ["normal", elements.normalCount],
     ["blocked", elements.blockedCount],
   ]) {
     label.textContent = countText(column);
+    label.title = shown[column] !== lists[column].length
+      ? `${shown[column]} shown of ${lists[column].length} (search, filter or hidden stale)`
+      : "";
   }
   elements.switchPriorityCount.textContent = elements.priorityCount.textContent;
   elements.switchNormalCount.textContent = elements.normalCount.textContent;
   elements.switchBlockedCount.textContent = elements.blockedCount.textContent;
 
   const notes = boardNotes();
-  elements.priorityNote.textContent = notes.priority;
-  elements.normalNote.textContent = notes.normal;
-  elements.normalNote.dataset.tone = notes.normalTone;
-  elements.blockedNote.textContent = notes.blocked;
+  setBoardNote(elements.priorityNote, notes.priority);
+  setBoardNote(elements.normalNote, notes.normal, notes.normalTone);
+  setBoardNote(elements.blockedNote, notes.blocked);
   updateBoardSwitch();
   updateStaleControls(lists.stale);
-  elements.clearStaleBtn.disabled = lists.stale.size === 0;
   renderDashboardPanels();
-}
-
-function updateStaleControls(stale) {
-  const count = stale.size;
-  elements.clearStaleBtn.disabled = count === 0;
-  elements.clearStaleBtn.textContent =
-    count > 0 ? `Clear Stale (${count})` : "Clear Stale";
 }
 
 function insertBefore(list, name, beforeName) {
   const next = list.filter((item) => item !== name);
-  const index = beforeName ? next.indexOf(beforeName) : -1;
+  const index = next.indexOf(beforeName);
   if (index >= 0) {
     next.splice(index, 0, name);
   } else {
@@ -1628,29 +1793,16 @@ function moveToNormal(name) {
   moveGame(name, COLUMNS.normal);
 }
 
-function matchesGameSearch(name) {
-  const query = state.filterQuery.trim().toLowerCase();
-  if (!query) return true;
-
-  const game = state.games.find((entry) => entry.name === name);
-  const campaigns = state.campaigns.filter((campaign) => campaign.game?.name === name);
-  const haystack = [
-    name,
-    game?.id,
-    ...campaigns.flatMap((campaign) => [
-      campaign.name,
-      campaign.status,
-      ...(campaign.drops || []).map((drop) => drop.name),
-    ]),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-
-  return haystack.includes(query);
-}
-
+// Stale games can only be added by editing settings.json, so a stray click
+// must not drop one.
 function removeGame(name) {
+  if (
+    !window.confirm(
+      `Remove ${name} from your lists? If it gets a campaign later, it will not be mined until you add it again.`
+    )
+  ) {
+    return;
+  }
   removeFromSavedLists(name);
   scheduleSave("priority", "exclude");
   renderBoards();
@@ -1660,7 +1812,8 @@ function removeAllStaleGames() {
   const stale = Array.from(normalizeLists().stale);
   if (stale.length === 0) return;
   const confirmed = window.confirm(
-    `Remove ${stale.length} stale game${stale.length === 1 ? "" : "s"} from Priority and Blocked? This updates settings.json.`
+    `Remove ${stale.length} stale game${stale.length === 1 ? "" : "s"} from Priority and Blocked? ` +
+      "If one of them gets a campaign later, it will not be mined until you add it again."
   );
   if (!confirmed) return;
 
@@ -1673,11 +1826,11 @@ function removeAllStaleGames() {
 
 function movePriority(name, direction) {
   const list = state.settings.priority.slice();
-  const index = list.indexOf(name);
-  if (index < 0) return;
-  const nextIndex = index + direction;
+  const position = list.indexOf(name);
+  if (position < 0) return;
+  const nextIndex = position + direction;
   if (nextIndex < 0 || nextIndex >= list.length) return;
-  list.splice(index, 1);
+  list.splice(position, 1);
   list.splice(nextIndex, 0, name);
   state.settings.priority = list;
   scheduleSave("priority");
@@ -1695,6 +1848,7 @@ function createDragGhost(item) {
   const ghost = item.cloneNode(true);
   ghost.classList.add("drag-ghost");
   ghost.classList.remove("dragging", "insert-before");
+  ghost.hidden = false;
   ghost.setAttribute("aria-hidden", "true");
   ghost.style.width = `${rect.width}px`;
   ghost.style.minHeight = `${rect.height}px`;
@@ -1753,7 +1907,7 @@ function findListAtPoint(clientX, clientY) {
 
 function insertionBeforeName(list, clientY) {
   const items = Array.from(list.querySelectorAll(".list-item")).filter(
-    (item) => item.dataset.name !== state.draggedName
+    (item) => !item.hidden && item.dataset.name !== state.draggedName
   );
   for (const item of items) {
     const rect = item.getBoundingClientRect();
@@ -1899,9 +2053,11 @@ function finishPointerDrag(event, { commit }) {
   }
 }
 
+// Pointer events are delegated to the boards container: one listener each
+// instead of four per card.
 function handleDragPointerDown(event) {
-  if (!canStartCardDrag(event)) return;
-  const item = event.currentTarget;
+  const item = event.target.closest(".list-item");
+  if (!item || !canStartCardDrag(event)) return;
   state.pointerDrag = {
     active: false,
     item,
@@ -1955,6 +2111,37 @@ function handleDragWheel() {
       updatePointerDropPlacement(latestDrag.clientX, latestDrag.clientY);
     }
   });
+}
+
+// Card buttons are delegated the same way; the card's name comes from its li.
+function handleBoardsClick(event) {
+  const button = event.target.closest("[data-action]");
+  const li = button?.closest(".list-item");
+  if (!li) return;
+  const name = li.dataset.name;
+  switch (button.dataset.action) {
+    case "up":
+      movePriority(name, -1);
+      break;
+    case "down":
+      movePriority(name, 1);
+      break;
+    case "priority":
+      moveToPriority(name);
+      break;
+    case "normal":
+      moveToNormal(name);
+      break;
+    case "block":
+      moveToBlocked(name);
+      break;
+    case "remove":
+      removeGame(name);
+      break;
+    case "toggle":
+      toggleGameExpansion(name, button);
+      break;
+  }
 }
 
 // "/" jumps to the campaign search from anywhere that is not already a text field.
@@ -2144,7 +2331,7 @@ async function saveSettings() {
     for (const [key, value] of Object.entries(data)) {
       if (!state.dirtySettings.has(key)) state.settings[key] = value;
     }
-    buildSettingsControls();
+    syncSettingsControls();
     renderBoards();
     if (response.status === 409) {
       clearTimeout(state.saveTimer);
@@ -2155,7 +2342,7 @@ async function saveSettings() {
   }
   loadMinerStatus().then(() => {
     if (!state.minerActionInFlight && !state.minerWaitId && !state.dirtySettings.size) {
-      setPendingApplyStatus("Saved.");
+      setPendingApplyStatus("Saved");
     }
   }).catch((error) => {
     if (!state.minerActionInFlight) setStatus(`Saved. Miner status unavailable: ${error.message}`, "warn");
@@ -2223,10 +2410,7 @@ function formatTrackerDate(value) {
   if (!value) return "never";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "unknown";
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
+  return DATE_TIME_FORMAT.format(date);
 }
 
 function formatClaimTimestamp(value) {
@@ -2287,21 +2471,24 @@ function rewardImageUrl(entry) {
 }
 
 function createThumb(url, className = "reward-thumb") {
+  const fallback = () => {
+    const span = document.createElement("span");
+    span.className = `${className} fallback`;
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = "?";
+    return span;
+  };
   const safe = safeHttpUrl(url);
-  if (safe) {
-    const image = document.createElement("img");
-    image.className = className;
-    image.src = safe;
-    image.alt = "";
-    image.loading = "lazy";
-    image.referrerPolicy = "no-referrer";
-    return image;
-  }
-  const fallback = document.createElement("span");
-  fallback.className = `${className} fallback`;
-  fallback.setAttribute("aria-hidden", "true");
-  fallback.textContent = "?";
-  return fallback;
+  if (!safe) return fallback();
+  const image = document.createElement("img");
+  image.className = className;
+  image.alt = "";
+  image.loading = "lazy";
+  image.referrerPolicy = "no-referrer";
+  // A blocked or failing CDN must not leave a broken-image box in every row.
+  image.addEventListener("error", () => image.replaceWith(fallback()), { once: true });
+  image.src = safe;
+  return image;
 }
 
 function trackerNoteFor(kind) {
@@ -2368,9 +2555,16 @@ function renderCurrentDrop() {
   renderTrackerNote(kind);
 
   const imageUrl = safeHttpUrl(current ? rewardImageUrl(current) : "");
-  elements.currentDropImage.hidden = !imageUrl;
-  if (imageUrl && elements.currentDropImage.getAttribute("src") !== imageUrl) {
-    elements.currentDropImage.src = imageUrl;
+  const image = elements.currentDropImage;
+  // A URL that failed to load stays hidden until a different drop comes along.
+  const failed = image.dataset.failed === imageUrl;
+  image.hidden = !imageUrl || failed;
+  if (imageUrl && !failed && image.getAttribute("src") !== imageUrl) {
+    image.onerror = () => {
+      image.dataset.failed = imageUrl;
+      image.hidden = true;
+    };
+    image.src = imageUrl;
   }
 
   elements.currentEta.textContent = "";
@@ -2395,8 +2589,7 @@ function renderCurrentDrop() {
   const remaining = requiredMinutes - currentMinutes;
   if (kind === "mining" && remaining > 0) {
     const finish = new Date(Date.now() + remaining * 60000);
-    const clock = new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(finish);
-    elements.currentEta.textContent = `${formatTimeLeft(remaining * 60000)} left, done around ${clock}`;
+    elements.currentEta.textContent = `${formatTimeLeft(remaining * 60000)} left, done around ${TIME_FORMAT.format(finish)}`;
   }
 }
 
@@ -2408,11 +2601,7 @@ function claimDayLabel(date) {
   const diff = Math.round((today - day) / 86400000);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).format(date);
+  return DAY_FORMAT.format(date);
 }
 
 function createClaimRow(claim, at) {
@@ -2460,7 +2649,7 @@ function renderClaims() {
   if (key === state.claimsKey) return;
   state.claimsKey = key;
 
-  elements.claimList.innerHTML = "";
+  elements.claimList.replaceChildren();
   if (claims.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -2494,17 +2683,11 @@ function renderClaims() {
 }
 
 function renderTracker() {
+  resetStatusCache();
   updateTrackerMeta();
   updateDocumentTitle();
   renderCurrentDrop();
   renderClaims();
-  renderDashboardPanels();
-}
-
-async function loadDropTracker() {
-  state.tracker = await fetchJson("/api/drop-tracker");
-  renderTracker();
-  renderBoards();
 }
 
 function connectTrackerStream() {
@@ -2520,13 +2703,13 @@ function connectTrackerStream() {
   state.trackerStream = new EventSource("/api/drop-tracker/stream");
   state.trackerStream.onmessage = (event) => {
     try {
-      const previous = state.tracker;
-      state.tracker = JSON.parse(event.data);
+      const previousKey = trackerBoardKey(state.tracker);
+      applyTracker(JSON.parse(event.data));
       state.trackerReconnecting = false;
       renderTracker();
       // Progress ticks arrive every minute; only rebuild the boards when a
       // claim or the mined game changed, so cards do not flicker or lose a drag.
-      if (trackerBoardKey(previous) !== trackerBoardKey(state.tracker)) {
+      if (trackerBoardKey(state.tracker) !== previousKey) {
         renderBoards();
       }
     } catch (error) {
@@ -2549,13 +2732,15 @@ const LOG_NEAR_BOTTOM_PX = 24;
 function parseLogLines(lines) {
   let level = "INFO";
   return lines.map((raw) => {
+    const lower = raw.toLowerCase();
     const match = LOG_LINE.exec(raw);
     if (!match) {
-      return { raw, parsed: false, level, message: raw };
+      return { raw, lower, parsed: false, level, message: raw };
     }
     level = match[5];
     return {
       raw,
+      lower,
       parsed: true,
       level,
       stamp: `${match[2]}-${match[3]} ${match[4]}`,
@@ -2574,7 +2759,7 @@ function visibleLogEntries() {
   const needle = state.logFilter.trim().toLowerCase();
   return state.logEntries.filter(
     (entry) =>
-      logRank(entry.level) >= minRank && (!needle || entry.raw.toLowerCase().includes(needle))
+      logRank(entry.level) >= minRank && (!needle || entry.lower.includes(needle))
   );
 }
 
@@ -2777,25 +2962,25 @@ function renderAuth(data) {
   elements.loginCard.hidden = authenticated || unknown;
   elements.authLink.href = data.login_url || "https://www.twitch.tv/login";
 
-  const pill = elements.accountPill;
+  const tag = elements.accountTag;
   if (authenticated) {
     const login = data.login || data.user_id || "Twitch user";
-    pill.dataset.state = "ok";
-    pill.href = data.login_url || "https://www.twitch.tv";
-    pill.target = "_blank";
-    pill.title = `Logged in as ${login}. Open your Twitch profile.`;
+    tag.dataset.state = "ok";
+    tag.href = data.login_url || "https://www.twitch.tv";
+    tag.target = "_blank";
+    tag.title = `Logged in as ${login}. Open your Twitch profile.`;
     elements.accountText.textContent = login;
   } else if (unknown) {
-    pill.dataset.state = "unknown";
-    pill.href = "#";
-    pill.removeAttribute("target");
-    pill.title = data.message || "Login check failed. Click to retry.";
+    tag.dataset.state = "unknown";
+    tag.href = "#";
+    tag.removeAttribute("target");
+    tag.title = data.message || "Login check failed. Click to retry.";
     elements.accountText.textContent = "Login check failed";
   } else {
-    pill.dataset.state = "out";
-    pill.href = "#loginCard";
-    pill.removeAttribute("target");
-    pill.title = "Open the login steps";
+    tag.dataset.state = "out";
+    tag.href = "#loginCard";
+    tag.removeAttribute("target");
+    tag.title = "Open the login steps";
     elements.accountText.textContent = "Not logged in";
     const message = data.message && data.message !== "Not logged in." ? data.message : "";
     elements.loginReason.textContent = message
@@ -2806,8 +2991,8 @@ function renderAuth(data) {
   renderCurrentDrop();
 }
 
-function handleAccountPillClick(event) {
-  const kind = elements.accountPill.dataset.state;
+function handleAccountTagClick(event) {
+  const kind = elements.accountTag.dataset.state;
   if (kind === "ok") return;
   event.preventDefault();
   if (kind === "out") {
@@ -2831,7 +3016,7 @@ async function submitLogin(event) {
     });
     elements.loginUrl.value = "";
     elements.loginMeta.textContent = `Token accepted for ${result.login || "your account"}. Waiting for the miner...`;
-    // ponytail: fixed 2-minute poll; the miner picks the file up within a few seconds
+    // The miner polls the token file every couple of seconds; allow two minutes for it.
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       await loadAuth();
@@ -2861,53 +3046,34 @@ async function loadAuth() {
   }
 }
 
+// Settings, the campaign cache, the tracker and the miner status load in
+// parallel and the page is drawn once from all of them.
 async function refreshAll() {
-  setStatus("Loading settings...", "busy");
-  let settingsError = null;
-  let dropsError = null;
-  let trackerError = null;
-  let minerStatusError = null;
-  try {
-    await loadSettings();
-  } catch (error) {
-    settingsError = error;
-  }
+  setStatus("Loading...", "busy");
+  const [settings, drops, tracker, miner] = await Promise.allSettled([
+    loadSettings(),
+    loadDrops(),
+    loadDropTracker(),
+    loadMinerStatus(),
+  ]);
   buildSettingsControls();
+  renderTracker();
   renderBoards();
+  // The login check calls Twitch and can take seconds; it must not hold up the page.
+  loadAuth();
 
-  setStatus("Loading cached Twitch data...", "busy");
-  try {
-    await loadDrops();
-  } catch (error) {
-    dropsError = error;
-  }
-  renderBoards();
-
-  try {
-    await loadAuth();
-    await loadDropTracker();
-  } catch (error) {
-    trackerError = error;
-    renderTracker();
+  if (miner.status === "fulfilled" && miner.value.pending_id && !state.minerWaitId && !state.minerActionInFlight) {
+    startMinerStatusPolling(miner.value.pending_id, minerActionLabel(miner.value.action_pending));
   }
 
-  try {
-    const status = await loadMinerStatus();
-    if (status.pending_id && !state.minerWaitId && !state.minerActionInFlight) {
-      startMinerStatusPolling(status.pending_id, minerActionLabel(status.action_pending));
-    }
-  } catch (error) {
-    minerStatusError = error;
-  }
-
-  if (settingsError) {
-    setStatus(`Settings load failed: ${settingsError.message}`, "error");
-  } else if (dropsError) {
-    setStatus(`Cached drops load failed: ${dropsError.message}`, "error");
-  } else if (trackerError) {
-    setStatus(`Drop tracker load failed: ${trackerError.message}`, "error");
-  } else if (minerStatusError) {
-    setStatus(`Miner status load failed: ${minerStatusError.message}`, "error");
+  const failed = [
+    ["Settings", settings],
+    ["Cached campaigns", drops],
+    ["Drop tracker", tracker],
+    ["Miner status", miner],
+  ].find(([, result]) => result.status === "rejected");
+  if (failed) {
+    setStatus(`${failed[0]} load failed: ${failed[1].reason.message}`, "error");
   } else {
     setPendingApplyStatus("Idle");
   }
@@ -2918,6 +3084,12 @@ function attachHandlers() {
     button.addEventListener("click", () => activateTab(button.dataset.tab));
     button.addEventListener("keydown", handleTabKeydown);
   }
+
+  elements.boards.addEventListener("click", handleBoardsClick);
+  elements.boards.addEventListener("pointerdown", handleDragPointerDown);
+  elements.boards.addEventListener("pointermove", handleDragPointerMove);
+  elements.boards.addEventListener("pointerup", handleDragPointerUp);
+  elements.boards.addEventListener("pointercancel", handleDragPointerCancel);
 
   // The queue note and the "skipped" badges depend on these, so redraw with them.
   elements.priorityMode.addEventListener("change", (event) => {
@@ -2942,7 +3114,7 @@ function attachHandlers() {
   elements.reloadMinerBtn.addEventListener("click", () => queueMinerAction("reload"));
   elements.restartMinerBtn.addEventListener("click", () => queueMinerAction("restart"));
   elements.bannerReloadBtn.addEventListener("click", () => queueMinerAction("reload"));
-  elements.accountPill.addEventListener("click", handleAccountPillClick);
+  elements.accountTag.addEventListener("click", handleAccountTagClick);
   elements.claimMoreBtn.addEventListener("click", () => {
     state.claimsShown += CLAIMS_PAGE;
     renderClaims();
@@ -2953,6 +3125,11 @@ function attachHandlers() {
     button.addEventListener("click", refreshDrops);
   }
 
+  elements.hideStaleBtn.addEventListener("click", () => {
+    state.hideStale = !state.hideStale;
+    saveHideStale();
+    renderBoards();
+  });
   elements.clearStaleBtn.addEventListener("click", removeAllStaleGames);
   elements.gameSearch.addEventListener("input", (event) => {
     state.filterQuery = event.target.value;
@@ -2986,17 +3163,6 @@ function attachHandlers() {
   }
   window.addEventListener("keydown", handleSearchShortcut);
 
-  elements.refreshTrackerBtn.addEventListener("click", async () => {
-    elements.refreshTrackerBtn.disabled = true;
-    try {
-      await loadDropTracker();
-    } catch (error) {
-      setStatus(`Drop tracker refresh failed: ${error.message}`, "error");
-    } finally {
-      elements.refreshTrackerBtn.disabled = false;
-    }
-  });
-
   elements.refreshLogsBtn.addEventListener("click", () => {
     state.logsPinned = true;
     updateConsoleControls();
@@ -3027,6 +3193,7 @@ function attachHandlers() {
 }
 
 function tick() {
+  resetStatusCache();
   updateRefreshMeta();
   updateTrackerMeta();
   updateDocumentTitle();
@@ -3034,8 +3201,12 @@ function tick() {
   renderSyncHint();
   renderConsoleMeta();
   refreshTimeLabels();
+  // Stats, badges and the idle hint also change with the clock: a campaign
+  // ends or a claim leaves the 24h window without any data arriving.
+  renderDashboardPanels();
 }
 
+state.hideStale = loadHideStale();
 attachHandlers();
 restoreActiveTab();
 refreshAll();
