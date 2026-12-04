@@ -23,7 +23,7 @@ assert implicit_login_url(ClientType.ANDROID_APP.CLIENT_ID) == (
 )
 
 root = Path(__file__).resolve().parent
-env = dict(os.environ, TWITCH_MINER_STATE_DIR="", TWITCH_MINER_CACHE_DIR=str(root / "cache"))
+env = dict(os.environ, TWITCH_MINER_STATE_DIR="")
 check_paths = """
 import sys
 from pathlib import Path

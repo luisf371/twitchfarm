@@ -7,7 +7,7 @@ Wants=network-online.target
 User=miner
 WorkingDirectory=/opt/twitchfarm
 Environment=HEADLESS=1 PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 LANG=C.UTF-8 TZ=America/New_York
-ExecStart=/opt/twitchfarm/.venv/bin/python main.py --cli --all -vv --log
+ExecStart=/opt/twitchfarm/.venv/bin/python main.py --cli -vv --log
 Restart=always
 RestartSec=10
 

@@ -2,7 +2,9 @@ const state = {
   games: [],
   campaigns: [],
   refreshedAt: null,
+  unavailableCampaigns: 0,
   normalOrder: [],
+  savedNormalOrder: [],
   tracker: {
     current: null,
     claims: [],
@@ -11,28 +13,25 @@ const state = {
     priority: [],
     exclude: [],
     priority_mode: "PRIORITY_ONLY",
-    mine_all: false,
+    mine_all: true,
     enable_badges_emotes: false,
   },
   saveTimer: null,
-  saveInFlight: false,
-  saveQueued: false,
-  settingsRevision: 0,
+  saveInFlight: null,
+  savedSettings: null,
+  dirtySettings: new Set(),
   normalOrderSaveTimer: null,
+  normalOrderSaveInFlight: null,
+  normalOrderDirty: false,
   trackerStream: null,
   refreshJobTimer: null,
   logsTimer: null,
   minerStatus: {
     reload_required: false,
-    restart_required: false,
-    reload_keys: [],
-    restart_keys: [],
-    updated_at: null,
     action_pending: null,
   },
-  minerStatusTimer: null,
+  minerWaitId: null,
   minerActionInFlight: false,
-  minerWaitLabel: null,
   minerNote: "",
   auth: null,
   trackerReconnecting: false,
@@ -104,14 +103,6 @@ const DRAG_EDGE_SCROLL_ZONE = 82;
 const DRAG_MAX_SCROLL_SPEED = 22;
 const DRAG_INTERACTIVE_SELECTOR =
   "a, button, input, select, textarea, summary, [role='button'], [contenteditable='true']";
-const SETTING_LABELS = {
-  priority: "priority list",
-  exclude: "blocked list",
-  priority_mode: "priority mode",
-  mine_all: "mine all",
-  enable_badges_emotes: "badge and emote rewards",
-};
-
 const elements = {
   tabButtons: Array.from(document.querySelectorAll("[role='tab'][data-tab]")),
   tabPanels: Array.from(document.querySelectorAll("[role='tabpanel'][data-panel]")),
@@ -189,7 +180,6 @@ const elements = {
   applyBanner: document.getElementById("applyBanner"),
   applyBannerText: document.getElementById("applyBannerText"),
   bannerReloadBtn: document.getElementById("bannerReloadBtn"),
-  bannerRestartBtn: document.getElementById("bannerRestartBtn"),
   toastRegion: document.getElementById("toastRegion"),
 };
 
@@ -249,7 +239,6 @@ function setMinerControlsDisabled(disabled) {
     elements.reloadMinerBtn,
     elements.restartMinerBtn,
     elements.bannerReloadBtn,
-    elements.bannerRestartBtn,
   ]) {
     button.disabled = disabled;
   }
@@ -259,24 +248,8 @@ function minerActionLabel(action) {
   return action === "restart" ? "Full restart" : "Reload";
 }
 
-function formatSettingKeys(keys) {
-  const labels = unique(keys || []).map((key) => SETTING_LABELS[key] || key);
-  if (labels.length === 0) return "saved settings";
-  if (labels.length === 1) return labels[0];
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
-  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
-}
-
 function pendingApplyStatusMessage(status = state.minerStatus) {
-  const reloadRequired = Boolean(status?.reload_required);
-  const restartRequired = Boolean(status?.restart_required);
-  if (restartRequired) {
-    return "Saved changes require a full miner restart.";
-  }
-  if (reloadRequired) {
-    return "Saved changes require a miner reload.";
-  }
-  return null;
+  return status.reload_required ? "Saved changes require a miner reload." : null;
 }
 
 // Amber while saved changes still wait for the miner, otherwise the given resting message.
@@ -286,40 +259,15 @@ function setPendingApplyStatus(restingMessage) {
 }
 
 function renderMinerStatus() {
-  const status = state.minerStatus || {};
-  const reloadRequired = Boolean(status.reload_required);
-  const restartRequired = Boolean(status.restart_required);
-  const applyRequired = reloadRequired || restartRequired;
-  const waitLabel =
-    state.minerWaitLabel ||
-    (status.action_pending ? minerActionLabel(status.action_pending) : null);
-
-  // The banner sits in the sticky header so a pending change is visible, and
-  // can be applied, from whichever tab the edit was made on.
-  elements.applyBanner.hidden = !(applyRequired || waitLabel);
-  elements.bannerRestartBtn.hidden = !restartRequired;
-  if (waitLabel) {
-    elements.applyBannerText.textContent = `${waitLabel} requested. Waiting for the miner...`;
-  } else if (restartRequired) {
-    const restartKeys = formatSettingKeys(status.restart_keys || []);
-    elements.applyBannerText.textContent =
-      `Saved changes for ${restartKeys} need a full miner restart.`;
-  } else if (reloadRequired) {
-    const reloadKeys = formatSettingKeys(status.reload_keys || []);
-    elements.applyBannerText.textContent =
-      `Saved changes for ${reloadKeys} are not applied yet. Reload the miner to use them.`;
-  }
-  setMinerControlsDisabled(state.minerActionInFlight || Boolean(waitLabel));
-
-  if (waitLabel) {
-    elements.minerControlMeta.textContent = `${waitLabel} requested. Waiting for the miner...`;
-  } else if (applyRequired) {
-    elements.minerControlMeta.textContent = restartRequired
-      ? "A full restart is pending for saved settings."
-      : "A reload is pending for saved settings.";
-  } else {
-    elements.minerControlMeta.textContent = state.minerNote || "Miner controls are ready.";
-  }
+  const status = state.minerStatus;
+  const waiting = status.action_pending && (status.state === "waiting_login"
+    ? "The miner is waiting for Twitch login."
+    : `${minerActionLabel(status.action_pending)} is pending.`);
+  const notice = waiting || pendingApplyStatusMessage(status);
+  elements.applyBanner.hidden = !notice;
+  elements.applyBannerText.textContent = notice || "";
+  setMinerControlsDisabled(state.minerActionInFlight || Boolean(state.minerWaitId));
+  elements.minerControlMeta.textContent = state.minerNote || notice || "Miner controls are ready.";
 }
 
 async function loadMinerStatus() {
@@ -328,16 +276,8 @@ async function loadMinerStatus() {
   return state.minerStatus;
 }
 
-function stopMinerStatusPolling() {
-  if (state.minerStatusTimer) {
-    clearInterval(state.minerStatusTimer);
-    state.minerStatusTimer = null;
-  }
-}
-
 function finishMinerWait(note, tone) {
-  stopMinerStatusPolling();
-  state.minerWaitLabel = null;
+  state.minerWaitId = null;
   state.minerNote = note;
   setStatus(note, tone);
   if (tone === "ok") {
@@ -346,36 +286,33 @@ function finishMinerWait(note, tone) {
   renderMinerStatus();
 }
 
-// The miner clears the queued action when it picks it up and the pending-apply
-// flags when it finishes starting, so both must be gone before it counts as applied.
-function startMinerStatusPolling(label) {
-  stopMinerStatusPolling();
-  state.minerWaitLabel = label;
+async function startMinerStatusPolling(id, label) {
+  state.minerWaitId = id;
   renderMinerStatus();
   setStatus(`${label} requested...`, "busy");
-  let attempts = 0;
-  state.minerStatusTimer = setInterval(async () => {
-    attempts += 1;
+  for (let attempt = 1; attempt <= 45; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (state.minerWaitId !== id) return;
     try {
       const status = await loadMinerStatus();
-      const waiting =
-        status.action_pending || status.reload_required || status.restart_required;
-      if (!waiting) {
-        finishMinerWait(`${label} applied.`, "ok");
-      } else if (attempts >= 45) {
-        finishMinerWait(
-          status.action_pending
-            ? `${label} was not picked up. Is the miner running?`
-            : `${label} is still pending.`,
-          "warn"
-        );
+      if (status.applied_id === id) {
+        finishMinerWait(status.reload_required
+          ? `${label} completed. Saved changes still require a reload.`
+          : `${label} applied.`, status.reload_required ? "warn" : "ok");
+        return;
+      }
+      if (status.pending_id !== id) {
+        finishMinerWait(`${label} was replaced by another request.`, "warn");
+        return;
       }
     } catch (error) {
-      if (attempts >= 45) {
+      if (attempt === 45) {
         finishMinerWait(`Status check failed: ${error.message}`, "error");
+        return;
       }
     }
-  }, 2000);
+  }
+  finishMinerWait(`${label} is still pending. Check the miner or retry.`, "warn");
 }
 
 async function queueMinerAction(action) {
@@ -394,8 +331,16 @@ async function queueMinerAction(action) {
   renderMinerStatus();
   setStatus(`${label} queued...`, "busy");
   try {
-    await fetchJson(`/api/miner/${action}`, { method: "POST" });
-    startMinerStatusPolling(label);
+    const status = await loadMinerStatus();
+    if (status.pending_id && !window.confirm("Replace the pending miner request?")) return;
+    if (!await flushNormalOrder() || !await flushSettings()) return;
+    const result = await fetchJson(`/api/miner/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ retry_id: status.pending_id }),
+    });
+    state.minerStatus = { ...status, action_pending: action, pending_id: result.id };
+    startMinerStatusPolling(result.id, label);
   } catch (error) {
     state.minerNote = `${label} failed: ${error.message}`;
     setStatus(state.minerNote, "error");
@@ -512,8 +457,11 @@ function updateRefreshMeta() {
     timeStyle: "short",
   }).format(refreshed);
   const relative = formatRelativeTime(refreshed);
-  elements.refreshMeta.textContent = `Last refreshed: ${absolute} (${relative})`;
-  elements.campaignRefreshMeta.textContent = `Last refreshed: ${absolute} (${relative})`;
+  const count = state.unavailableCampaigns;
+  const unavailable = count ? ` · ${count} ${count === 1 ? "campaign" : "campaigns"} unavailable` : "";
+  const label = `Last refreshed: ${absolute} (${relative})${unavailable}`;
+  elements.refreshMeta.textContent = label;
+  elements.campaignRefreshMeta.textContent = label;
 }
 
 // Games the miner may pick from: Priority only mode mines just the Priority list.
@@ -724,6 +672,7 @@ async function fetchJson(url, options = {}) {
 
 async function loadSettings() {
   const settings = await fetchJson("/api/settings");
+  state.savedSettings = settings;
   state.settings = {
     ...state.settings,
     ...settings,
@@ -733,12 +682,16 @@ async function loadSettings() {
   return settings;
 }
 
-function applyDropsData(data) {
+function applyDropsData(data, useSavedOrder) {
   state.games = data.games || [];
   state.campaigns = data.campaigns || [];
   state.refreshedAt = data.refreshed_at || null;
-  const known = new Set(state.games.map((game) => game.name));
-  state.normalOrder = unique(data.normal_order || []).filter((name) => known.has(name));
+  state.unavailableCampaigns = data.unavailable_campaigns || 0;
+  if (useSavedOrder && !state.normalOrderDirty && !state.normalOrderSaveInFlight) {
+    const known = new Set(state.games.map((game) => game.name));
+    state.savedNormalOrder = data.normal_order || [];
+    state.normalOrder = unique(state.savedNormalOrder).filter((name) => known.has(name));
+  }
   if (updateNormalOrder()) {
     scheduleNormalOrderSave();
   }
@@ -747,16 +700,22 @@ function applyDropsData(data) {
 }
 
 async function loadDrops() {
-  applyDropsData(await fetchJson("/api/drops"));
+  const savedOrder = state.savedNormalOrder;
+  const data = await fetchJson("/api/drops");
+  applyDropsData(data, savedOrder === state.savedNormalOrder);
 }
 
 async function refreshDrops() {
   setRefreshButtonsDisabled(true);
-  setStatus("Refreshing Twitch...", "busy");
   try {
+    if (!await flushNormalOrder()) {
+      setRefreshButtonsDisabled(false);
+      return;
+    }
+    setStatus("Refreshing Twitch...", "busy");
     const job = await fetchJson("/api/drops/refresh", { method: "POST" });
-    updateRefreshJob(job);
-    pollRefreshJob(job.token);
+    await updateRefreshJob(job);
+    if (job.status === "running") pollRefreshJob(job.token);
   } catch (error) {
     setStatus(`Refresh failed: ${error.message}`, "error");
     setRefreshButtonsDisabled(false);
@@ -770,18 +729,17 @@ function refreshProgressText(job) {
   return job.message || "Refreshing Twitch...";
 }
 
-function updateRefreshJob(job) {
+async function updateRefreshJob(job) {
   if (!job) return;
 
   if (job.status === "complete") {
-    if (job.cache) {
-      applyDropsData(job.cache);
-      renderBoards();
-    }
-    setStatus("Refresh complete", "ok");
+    await loadDrops();
+    renderBoards();
+    const incomplete = state.unavailableCampaigns > 0;
+    setStatus(job.message, incomplete ? "warn" : "ok");
     showToast(
-      `Campaign data refreshed: ${state.campaigns.length} campaigns across ${state.games.length} games.`,
-      "ok"
+      `${job.message}. Showing ${state.campaigns.length} campaigns across ${state.games.length} games.`,
+      incomplete ? "info" : "ok"
     );
     setRefreshButtonsDisabled(false);
     return;
@@ -806,11 +764,11 @@ function pollRefreshJob(token) {
   state.refreshJobTimer = setInterval(async () => {
     try {
       const job = await fetchJson(`/api/drops/refresh/${token}`);
-      updateRefreshJob(job);
       if (job.status !== "running") {
         clearInterval(state.refreshJobTimer);
         state.refreshJobTimer = null;
       }
+      await updateRefreshJob(job);
     } catch (error) {
       clearInterval(state.refreshJobTimer);
       state.refreshJobTimer = null;
@@ -1330,6 +1288,7 @@ function createGameArt(name) {
   if (!src) return null;
   const image = document.createElement("img");
   image.className = "game-art";
+  image.draggable = false;
   image.alt = "";
   image.loading = "lazy";
   image.referrerPolicy = "no-referrer";
@@ -1373,15 +1332,12 @@ function renderList(listEl, items, controls, column, options = {}) {
       status.mining ? "mining" : "",
       status.done ? "done" : "",
     ].filter(Boolean).join(" ");
-    li.draggable = false;
     li.dataset.name = name;
     li.dataset.column = column;
     if (options.animate) {
       li.classList.add("enter");
       li.style.animationDelay = `${Math.min(index * 20, 300)}ms`;
     }
-    li.addEventListener("dragstart", handleDragStart);
-    li.addEventListener("dragend", handleDragEnd);
     li.addEventListener("pointerdown", handleDragPointerDown);
     li.addEventListener("pointermove", handleDragPointerMove);
     li.addEventListener("pointerup", handleDragPointerUp);
@@ -1656,7 +1612,7 @@ function moveGame(name, targetColumn, beforeName = null) {
     showToast(`${name} moved to ${COLUMN_LABELS[targetColumn]}.`, "info", 2500);
   }
 
-  scheduleSave();
+  scheduleSave("priority", "exclude");
   renderBoards();
 }
 
@@ -1696,7 +1652,7 @@ function matchesGameSearch(name) {
 
 function removeGame(name) {
   removeFromSavedLists(name);
-  scheduleSave();
+  scheduleSave("priority", "exclude");
   renderBoards();
 }
 
@@ -1711,7 +1667,7 @@ function removeAllStaleGames() {
   const staleSet = new Set(stale);
   state.settings.priority = state.settings.priority.filter((name) => !staleSet.has(name));
   state.settings.exclude = state.settings.exclude.filter((name) => !staleSet.has(name));
-  scheduleSave();
+  scheduleSave("priority", "exclude");
   renderBoards();
 }
 
@@ -1724,7 +1680,7 @@ function movePriority(name, direction) {
   list.splice(index, 1);
   list.splice(nextIndex, 0, name);
   state.settings.priority = list;
-  scheduleSave();
+  scheduleSave("priority");
   renderBoards();
 }
 
@@ -1738,7 +1694,7 @@ function createDragGhost(item) {
   const rect = item.getBoundingClientRect();
   const ghost = item.cloneNode(true);
   ghost.classList.add("drag-ghost");
-  ghost.classList.remove("dragging", "insert-before", "insert-after");
+  ghost.classList.remove("dragging", "insert-before");
   ghost.setAttribute("aria-hidden", "true");
   ghost.style.width = `${rect.width}px`;
   ghost.style.minHeight = `${rect.height}px`;
@@ -2017,95 +1973,13 @@ function handleDragKeydown(event) {
   }
 }
 
-function handleDragStart(event) {
-  const item = event.currentTarget;
-  state.draggedName = item.dataset.name;
-  state.dragPlacement = null;
-  item.classList.add("dragging");
-  event.dataTransfer.effectAllowed = "move";
-  event.dataTransfer.setData("text/plain", state.draggedName);
-}
-
-function handleDragEnd(event) {
-  event.currentTarget.classList.remove("dragging");
-  state.draggedName = null;
-  state.dragPlacement = null;
-  clearDropIndicators();
-}
-
 function clearDropIndicators() {
   document.querySelectorAll(".list.drop-target, .list.drop-at-end").forEach((list) => {
     list.classList.remove("drop-target", "drop-at-end");
   });
-  document.querySelectorAll(".list-item.insert-before, .list-item.insert-after").forEach((item) => {
-    item.classList.remove("insert-before", "insert-after");
+  document.querySelectorAll(".list-item.insert-before").forEach((item) => {
+    item.classList.remove("insert-before");
   });
-}
-
-function nextItemName(targetItem) {
-  let next = targetItem.nextElementSibling;
-  while (next) {
-    if (next.classList.contains("list-item") && next.dataset.name !== state.draggedName) {
-      return next.dataset.name;
-    }
-    next = next.nextElementSibling;
-  }
-  return null;
-}
-
-function updateDropPlacement(list, event) {
-  clearDropIndicators();
-  list.classList.add("drop-target");
-
-  const targetItem = event.target.closest(".list-item");
-  if (targetItem && list.contains(targetItem) && targetItem.dataset.name !== state.draggedName) {
-    const rect = targetItem.getBoundingClientRect();
-    const isBefore = event.clientY < rect.top + rect.height / 2;
-    targetItem.classList.add(isBefore ? "insert-before" : "insert-after");
-    state.dragPlacement = {
-      column: list.dataset.column,
-      beforeName: isBefore ? targetItem.dataset.name : nextItemName(targetItem),
-    };
-    return;
-  }
-
-  list.classList.add("drop-at-end");
-  state.dragPlacement = {
-    column: list.dataset.column,
-    beforeName: null,
-  };
-}
-
-function handleDragOver(event) {
-  event.preventDefault();
-  event.dataTransfer.dropEffect = "move";
-  updateDropPlacement(event.currentTarget, event);
-}
-
-function handleDragLeave(event) {
-  if (!event.currentTarget.contains(event.relatedTarget)) {
-    state.dragPlacement = null;
-    clearDropIndicators();
-  }
-}
-
-function handleDrop(event) {
-  event.preventDefault();
-  const list = event.currentTarget;
-  const name = event.dataTransfer.getData("text/plain") || state.draggedName;
-  if (!name) return;
-
-  const targetColumn = state.dragPlacement?.column || list.dataset.column;
-  const beforeName = state.dragPlacement?.beforeName || null;
-  state.dragPlacement = null;
-  clearDropIndicators();
-  moveGame(name, targetColumn, beforeName);
-}
-
-function attachDropTarget(listEl) {
-  listEl.addEventListener("dragover", handleDragOver);
-  listEl.addEventListener("dragleave", handleDragLeave);
-  listEl.addEventListener("drop", handleDrop);
 }
 
 function activateTab(tabName, { focus = false } = {}) {
@@ -2170,74 +2044,123 @@ function handleTabKeydown(event) {
   }
 }
 
-function scheduleSave() {
-  state.settingsRevision += 1;
+function scheduleSave(...keys) {
+  keys.forEach((key) => state.dirtySettings.add(key));
   setStatus("Saving...", "busy");
-  if (state.saveTimer) {
-    clearTimeout(state.saveTimer);
-  }
-  state.saveTimer = setTimeout(saveSettings, 600);
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(flushSettings, 600);
 }
 
 function scheduleNormalOrderSave() {
+  state.normalOrderDirty = true;
   if (state.normalOrderSaveTimer) {
     clearTimeout(state.normalOrderSaveTimer);
   }
-  state.normalOrderSaveTimer = setTimeout(saveNormalOrder, 600);
+  state.normalOrderSaveTimer = setTimeout(flushNormalOrder, 600);
 }
 
 async function saveNormalOrder() {
   try {
-    await fetchJson("/api/drops/normal-order", {
+    const data = await fetchJson("/api/drops/normal-order", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ normal_order: state.normalOrder.slice() }),
+      body: JSON.stringify({
+        normal_order: state.normalOrder,
+        base_normal_order: state.savedNormalOrder,
+      }),
     });
+    state.savedNormalOrder = data.normal_order;
+    return true;
   } catch (error) {
     setStatus(`List order save failed: ${error.message}`, "error");
+    return false;
   }
 }
 
-async function saveSettings() {
-  if (state.saveInFlight) {
-    state.saveQueued = true;
-    return;
+async function flushNormalOrder() {
+  while (state.normalOrderDirty || state.normalOrderSaveInFlight) {
+    if (!state.normalOrderSaveInFlight) {
+      clearTimeout(state.normalOrderSaveTimer);
+      state.normalOrderSaveTimer = null;
+      state.normalOrderDirty = false;
+      state.normalOrderSaveInFlight = saveNormalOrder().finally(() => {
+        state.normalOrderSaveInFlight = null;
+      });
+    }
+    if (!await state.normalOrderSaveInFlight) {
+      state.normalOrderDirty = true;
+      return false;
+    }
   }
+  return true;
+}
 
-  state.saveInFlight = true;
-  const revision = state.settingsRevision;
-  try {
-    const payload = {
-      priority: state.settings.priority.slice(),
-      exclude: state.settings.exclude.slice(),
-      priority_mode: state.settings.priority_mode,
-      mine_all: Boolean(state.settings.mine_all),
-      enable_badges_emotes: Boolean(state.settings.enable_badges_emotes),
-    };
-    const data = await fetchJson("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (revision === state.settingsRevision) {
-      state.settings = {
-        ...state.settings,
-        ...data,
-        priority: payload.priority,
-        exclude: payload.exclude,
-      };
-      await loadMinerStatus();
+function flushSettings() {
+  clearTimeout(state.saveTimer);
+  if (!state.saveInFlight) {
+    state.saveInFlight = saveSettings().finally(() => { state.saveInFlight = null; });
+  }
+  return state.saveInFlight;
+}
+
+async function saveSettings() {
+  if (state.dirtySettings.size === 0) return true;
+  if (!state.savedSettings) {
+    setStatus("Settings could not load. Refresh the page before editing.", "error");
+    return false;
+  }
+  while (state.dirtySettings.size) {
+    const keys = [...state.dirtySettings];
+    const base = Object.fromEntries(keys.map((key) => [key, state.savedSettings[key]]));
+    const changes = Object.fromEntries(keys.map((key) => [key, state.settings[key]]));
+    state.dirtySettings.clear();
+    let response;
+    let data;
+    try {
+      response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...changes, base }),
+      });
+      if (!response.ok && response.status !== 409) throw new Error(await response.text());
+      data = await response.json();
+    } catch (error) {
+      keys.forEach((key) => state.dirtySettings.add(key));
+      setStatus(`Save failed: ${error.message}`, "error");
+      return false;
+    }
+    if (response.status === 409) {
+      const lists = ["priority", "exclude"];
+      if (lists.some((key) => keys.includes(key)) && lists.every((key) => state.dirtySettings.has(key))) {
+        lists.forEach((key) => state.dirtySettings.delete(key));
+      }
+      keys.forEach((key) => state.dirtySettings.delete(key));
+    }
+    const saved = { ...data };
+    for (const key of state.dirtySettings) {
+      if (!keys.includes(key)) saved[key] = state.savedSettings[key];
+    }
+    state.savedSettings = saved;
+    for (const [key, value] of Object.entries(data)) {
+      if (!state.dirtySettings.has(key)) state.settings[key] = value;
+    }
+    buildSettingsControls();
+    renderBoards();
+    if (response.status === 409) {
+      clearTimeout(state.saveTimer);
+      if (state.dirtySettings.size) state.saveTimer = setTimeout(flushSettings, 600);
+      setStatus("Settings changed elsewhere. This save was discarded. Try again.", "error");
+      return false;
+    }
+  }
+  loadMinerStatus().then(() => {
+    if (!state.minerActionInFlight && !state.minerWaitId && !state.dirtySettings.size) {
       setPendingApplyStatus("Saved.");
     }
-  } catch (error) {
-    setStatus(`Save failed: ${error.message}`, "error");
-  } finally {
-    state.saveInFlight = false;
-    if (state.saveQueued) {
-      state.saveQueued = false;
-      saveSettings();
-    }
-  }
+  }).catch((error) => {
+    if (!state.minerActionInFlight) setStatus(`Saved. Miner status unavailable: ${error.message}`, "warn");
+  });
+  return true;
 }
 
 function latestTrackerTime(tracker) {
@@ -2970,9 +2893,8 @@ async function refreshAll() {
 
   try {
     const status = await loadMinerStatus();
-    if (status.action_pending) {
-      // A reload or restart was queued before this page was opened.
-      startMinerStatusPolling(minerActionLabel(status.action_pending));
+    if (status.pending_id && !state.minerWaitId && !state.minerActionInFlight) {
+      startMinerStatusPolling(status.pending_id, minerActionLabel(status.action_pending));
     }
   } catch (error) {
     minerStatusError = error;
@@ -3001,26 +2923,25 @@ function attachHandlers() {
   elements.priorityMode.addEventListener("change", (event) => {
     state.settings.priority_mode = event.target.value;
     updatePriorityModeTitle();
-    scheduleSave();
+    scheduleSave("priority_mode");
     renderBoards();
   });
 
   elements.mineAll.addEventListener("change", (event) => {
     state.settings.mine_all = event.target.checked;
-    scheduleSave();
+    scheduleSave("mine_all");
     renderBoards();
   });
 
   elements.enableBadgesEmotes.addEventListener("change", (event) => {
     state.settings.enable_badges_emotes = event.target.checked;
-    scheduleSave();
+    scheduleSave("enable_badges_emotes");
     renderBoards();
   });
 
   elements.reloadMinerBtn.addEventListener("click", () => queueMinerAction("reload"));
   elements.restartMinerBtn.addEventListener("click", () => queueMinerAction("restart"));
   elements.bannerReloadBtn.addEventListener("click", () => queueMinerAction("reload"));
-  elements.bannerRestartBtn.addEventListener("click", () => queueMinerAction("restart"));
   elements.accountPill.addEventListener("click", handleAccountPillClick);
   elements.claimMoreBtn.addEventListener("click", () => {
     state.claimsShown += CLAIMS_PAGE;
@@ -3103,10 +3024,6 @@ function attachHandlers() {
   elements.loginForm.addEventListener("submit", submitLogin);
   window.addEventListener("wheel", handleDragWheel, { passive: true });
   window.addEventListener("keydown", handleDragKeydown);
-
-  attachDropTarget(elements.priorityList);
-  attachDropTarget(elements.normalList);
-  attachDropTarget(elements.blockedList);
 }
 
 function tick() {

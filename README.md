@@ -9,7 +9,7 @@ Twitch Drops Miner (TDM) lets you AFK mine timed Twitch drops, without having to
 
 - **Headless / CLI only.** The desktop GUI (Tkinter/GTK, tray icon, notifications, autostart) is removed, so the miner runs in a container or on a server with no display. The only runtime dependencies are `aiohttp` and `truststore`.
 - **Web GUI** (`web/server.py`, port `8080`) to manage everything from a browser, including from a phone. See [Web GUI](#web-gui).
-- **Mine campaigns your account isn't linked to** (`--all`, or the "mine all" toggle), plus optional badge/emote reward campaigns (`--enable-badges-emotes`).
+- **Mine campaigns your account isn't linked to** with "Mine all", which is on by default. The `--all` flag forces it on for manual runs. Badge and emote rewards are optional.
 - **Priority, Normal and Blocked game lists** edited by drag and drop, stored in `miner_overrides.json`.
 - **Deployment options:** Docker, Docker multi-instance (several accounts from one folder, managed by `management.sh`) or a plain LXC container with systemd.
 - **Pasted-URL login.** Twitch no longer accepts the old device-code login for this client, so the login is a pasted `access_token` URL, which works fine on a machine with no browser.
@@ -47,11 +47,11 @@ docker compose up -d --build
 
 For several isolated accounts from one app folder, run `./management.sh` on a Linux Docker host and use the interactive menu to create and start instances.
 
-- Per-instance account/runtime files are stored under `state/<instance>/`. Shared image cache files are under `shared-cache/`.
+- Per-instance account and runtime files are stored under `state/<instance>/`.
 - New instances do not copy root-level `settings.json` or `cookies.jar`; complete login separately for each instance.
 - The WebGUI port range is set near the top of `management.sh` (`PORT_RANGE_START`, `PORT_RANGE_SIZE`). It starts at 8049 so it never takes the single-instance port 8048.
 - Instance names must be lowercase letters, numbers, `_` or `-`. The manager needs bash 4+, and on Linux each `state/<instance>` folder must be writable by the container user (uid 1000); `Doctor` checks this.
-- Multi-instance compose uses `docker-compose-multi.yml` and sets `TWITCH_MINER_STATE_DIR=/state` and `TWITCH_MINER_CACHE_DIR=/cache` inside each container.
+- Multi-instance compose uses `docker-compose-multi.yml` and sets `TWITCH_MINER_STATE_DIR=/state` inside each container.
 
 ### LXC (Proxmox, no Docker)
 
@@ -76,7 +76,7 @@ Requires Python 3.10 or newer (the Docker image uses 3.12).
 
 ```bash
 pip install -r requirements.txt
-python main.py --cli --all -vv --log     # the miner
+python main.py --cli -vv --log            # the miner
 python web/server.py                     # the WebGUI, in a second terminal
 ```
 
@@ -101,6 +101,8 @@ Once logged in, it fetches all available campaigns and starts mining. For more g
 | `--all` | Mine campaigns even when the account isn't linked to them. |
 | `--enable-badges-emotes` | Include badge/emote reward campaigns. |
 | `--dump` | Extra debug dumps. |
+
+With `--log`, each miner keeps `log.txt` and two backups, at about 10 MiB per file by default. Set `TWITCH_MINER_LOG_MAX_MB` in the miner's environment to a whole number from 1 to 1024 to change the per-file size. An existing oversized file rolls into the backups on the next write. Archive it before an update if you need to free disk space immediately.
 
 ## Web GUI
 

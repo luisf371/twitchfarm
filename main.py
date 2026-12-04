@@ -7,6 +7,7 @@ if __name__ == "__main__":
     print(f"{datetime.now().strftime('%Y-%m-%d %X')}: Starting: Twitch Drops Miner")
     freeze_support()
 
+    import os
     import sys
     import signal
     import asyncio
@@ -14,6 +15,7 @@ if __name__ == "__main__":
     import argparse
     import warnings
     import traceback
+    from logging.handlers import RotatingFileHandler
 
     if sys.version_info >= (3, 10):
         import truststore
@@ -24,15 +26,13 @@ if __name__ == "__main__":
     from settings import Settings
     from version import __version__
     from exceptions import CaptchaRequired
-    from utils import lock_file, json_save
+    from utils import lock_file
     from constants import (
         CALL,
         SELF_PATH,
         FILE_FORMATTER,
         LOG_PATH,
         LOCK_PATH,
-        MINER_CONTROL_PATH,
-        MINER_APPLY_REQUIRED_PATH,
     )
 
     warnings.simplefilter("default", ResourceWarning)
@@ -115,6 +115,13 @@ if __name__ == "__main__":
                         help="Enable mining badge/emote reward campaigns.")
 
     args = parser.parse_args(namespace=ParsedArgs())
+    if args.log:
+        try:
+            log_max_mb = int(os.environ.get("TWITCH_MINER_LOG_MAX_MB", "10"))
+            if not 1 <= log_max_mb <= 1024:
+                raise ValueError
+        except ValueError:
+            parser.error("TWITCH_MINER_LOG_MAX_MB must be an integer from 1 to 1024.")
 
     # Fix stdio encoding and attach a console handler for headless output.
     _force_utf8_stdio()
@@ -146,27 +153,8 @@ if __name__ == "__main__":
     # transient flag, making --all "sticky" across future runs (and in the Web GUI).
 
     # ---------------- main ----------------
-    def reset_miner_runtime_files() -> None:
-        try:
-            json_save(
-                MINER_CONTROL_PATH,
-                {"action": "none", "requested_at": None},
-                sort=True,
-            )
-        except Exception:
-            logging.getLogger("bootstrap").warning(
-                "Failed to reset miner control file.", exc_info=True
-            )
-        try:
-            MINER_APPLY_REQUIRED_PATH.unlink(missing_ok=True)
-        except Exception:
-            logging.getLogger("bootstrap").warning(
-                "Failed to clear miner apply-required file.", exc_info=True
-            )
-
     async def main() -> None:
         bootstrap = logging.getLogger("bootstrap")
-        reset_miner_runtime_files()
 
         try:
             _.set_language(settings.language)
@@ -179,7 +167,9 @@ if __name__ == "__main__":
         logger = logging.getLogger("TwitchDrops")
         logger.setLevel(settings.logging_level)
         if settings.log:
-            fh = logging.FileHandler(LOG_PATH, encoding="utf-8")
+            fh = RotatingFileHandler(
+                LOG_PATH, maxBytes=log_max_mb * 1024**2, backupCount=2, encoding="utf-8",
+            )
             fh.setFormatter(FILE_FORMATTER)
             logger.addHandler(fh)
         logging.getLogger("TwitchDrops.gql").setLevel(settings.debug_gql)
@@ -232,7 +222,10 @@ if __name__ == "__main__":
                 except (NotImplementedError, RuntimeError):
                     pass
             client.print(_("gui", "status", "exiting"))
-            await client.shutdown()
+            try:
+                await client.shutdown()
+            finally:
+                client._report_status("stopped")
 
         client.save(force=True)
         # ensure settings and fork overrides are saved if altered

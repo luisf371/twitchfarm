@@ -47,6 +47,7 @@ uploads/
 .venv/
 cache/
 log.txt
+log.txt.*
 dump.dat
 lock.file
 cookies.jar.old
@@ -56,6 +57,7 @@ miner_overrides.json
 web_cache.json
 drop_tracker.json
 miner_control.json
+miner_status.json
 miner_apply_required.json
 
 # Multi-instance runtime state/cache

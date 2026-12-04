@@ -11,6 +11,7 @@ from collections import abc, deque, OrderedDict
 from datetime import datetime, timedelta, timezone
 from contextlib import suppress, asynccontextmanager
 from typing import Any, Literal, Final, NoReturn, overload, cast, TYPE_CHECKING
+from uuid import uuid4
 
 import aiohttp
 from yarl import URL
@@ -18,6 +19,7 @@ from yarl import URL
 from translate import _
 from channel import Channel
 from drop_tracker import update_current_drop
+from settings import read_miner_record
 from websocket import WebsocketPool
 from inventory import DropsCampaign
 from exceptions import (
@@ -53,7 +55,7 @@ from constants import (
     GQL_QUERIES,
     WATCH_INTERVAL,
     MINER_CONTROL_PATH,
-    MINER_APPLY_REQUIRED_PATH,
+    MINER_STATUS_PATH,
     MINER_CONTROL_POLL_INTERVAL,
     State,
     ClientType,
@@ -66,10 +68,17 @@ if TYPE_CHECKING:
     from channel import Stream
     from settings import Settings
     from inventory import TimedDrop
-    from constants import ClientInfo, JsonType, GQLPersistedQuery
+    from constants import ClientInfo, JsonType, GQLPersistedQuery, GQLQuery
 
 logger = logging.getLogger("TwitchDrops")
 gql_logger = logging.getLogger("TwitchDrops.gql")
+
+
+def _log_url(url: URL | str) -> str:
+    try:
+        return str(URL(url).with_user(None).with_query(None).with_fragment(None))
+    except (TypeError, ValueError):
+        return "<invalid URL>"
 
 
 # =========================
@@ -333,6 +342,7 @@ class _AuthState:
         # Upstream drives a zendriver browser through this implicit grant flow.
         # Headless, the user logs in with their own browser and pastes the redirect
         # URL into the WebGUI, which writes it to LOGIN_TOKEN_PATH.
+        self._twitch._report_status("waiting_login")
         gui_print = self._twitch.gui.print
         client_info: "ClientInfo" = self._twitch._client_type
 
@@ -412,8 +422,10 @@ class _AuthState:
                 payload["captcha"] = {"proof": login_response["captcha_proof"]}
 
             if "error_code" in login_response:
-                error_code: int = login_response["error_code"]
-                logger.info(f"Login error code: {error_code}")
+                error_code = login_response["error_code"]
+                if not isinstance(error_code, int):
+                    raise LoginException("Twitch returned an invalid login error code")
+                logger.info("Login error code: %s", error_code)
                 if error_code == 1000:
                     logger.info("1000: CAPTCHA is required")
                     use_chrome = True
@@ -446,13 +458,10 @@ class _AuthState:
                     continue
                 elif error_code >= 5000:
                     gui_print(_("login", "error_code").format(error_code=error_code))
-                    logger.info(str(login_response))
                     use_chrome = True
                     break
                 else:
-                    ext_msg = str(login_response)
-                    logger.info(ext_msg)
-                    raise LoginException(ext_msg)
+                    raise LoginException(f"Login failed (code {error_code})")
 
             if "access_token" in login_response:
                 self.access_token = cast(str, login_response["access_token"])
@@ -591,7 +600,10 @@ class Twitch:
         # Maintenance task
         self._mnt_task: asyncio.Task[None] | None = None
         self._control_task: asyncio.Task[None] | None = None
-        self._pending_control_action: Literal["reload", "restart"] | None = None
+        self._pending_control: dict[str, Any] = {}
+        self._applying_id: str | None = None
+        self._loaded_fingerprint: str | None = None
+        self._miner_status: dict[str, Any] = {"boot_id": uuid4().hex}
         self.exit_status: int = 0
 
     async def get_session(self) -> aiohttp.ClientSession:
@@ -664,6 +676,7 @@ class Twitch:
         return partial(self.change_state, state)
 
     def close(self):
+        self.gui.close()
         self.change_state(State.EXIT)
 
     def prevent_close(self):
@@ -694,14 +707,20 @@ class Twitch:
         if self.settings.dump:
             with open(DUMP_PATH, 'w', encoding="utf8"):
                 pass
+        self._miner_status["applied_id"] = read_miner_record(MINER_STATUS_PATH).get("applied_id")
+        self._report_status("starting")
+        request = self._read_control_action()
+        if request and request.get("boot_id") != self._miner_status["boot_id"]:
+            self._applying_id = request["id"]
         while True:
             try:
+                self.settings.reload()
+                self._loaded_fingerprint = self.settings.fingerprint()
                 await self._run()
                 break
             except ReloadRequest:
+                self._report_status("starting")
                 await self.shutdown()
-                self.settings.reload()
-                self._clear_apply_required()
             except ExitRequest as exc:
                 self.exit_status = exc.exit_code
                 break
@@ -714,7 +733,9 @@ class Twitch:
         """
         self.gui.start()
         auth_state = await self.get_auth()
-        await self.websocket.start()
+        if self._miner_status["state"] == "waiting_login":
+            self._report_status("starting")
+        await self.gui.coro_unless_closed(self.websocket.start())
         if self._watching_task is not None:
             self._watching_task.cancel()
         self._watching_task = asyncio.create_task(self._watch_loop())
@@ -738,10 +759,11 @@ class Twitch:
                 self.gui.tray.change_icon("idle")
                 self.gui.status.update(_("gui", "status", "idle"))
                 self.stop_watching()
+                self._settings_applied()
                 self._state_change.clear()
             elif self._state is State.INVENTORY_FETCH:
                 self.gui.tray.change_icon("maint")
-                await self.websocket.start()
+                await self.gui.coro_unless_closed(self.websocket.start())
                 await self.fetch_inventory()
                 self.gui.set_games(set(campaign.game for campaign in self.inventory))
                 self.save()
@@ -918,6 +940,7 @@ class Twitch:
                     self.print(_("status", "no_channel"))
                     self.change_state(State.IDLE)
                 del new_watching, selected_channel, watching_channel
+                self._settings_applied()
             elif self._state is State.EXIT:
                 self.gui.tray.change_icon("pickaxe")
                 self.gui.status.update(_("gui", "status", "exiting"))
@@ -925,49 +948,53 @@ class Twitch:
             await self._state_change.wait()
             self._raise_pending_control_action()
 
-    def _clear_apply_required(self) -> None:
-        with suppress(Exception):
-            MINER_APPLY_REQUIRED_PATH.unlink(missing_ok=True)
-
-    def _reset_control_file(self) -> None:
-        with suppress(Exception):
-            json_save(
-                MINER_CONTROL_PATH,
-                {"action": "none", "requested_at": None},
-                sort=True,
-            )
-
-    def _read_control_action(self) -> Literal["reload", "restart"] | None:
+    def _report_status(self, state: str) -> None:
+        self._miner_status["state"] = state
         try:
-            with open(MINER_CONTROL_PATH, "r", encoding="utf8") as file:
-                data = json.load(file)
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        action = data.get("action")
-        if action in ("reload", "restart"):
-            return cast(Literal["reload", "restart"], action)
-        return None
+            json_save(MINER_STATUS_PATH, self._miner_status)
+        except OSError:
+            logger.exception("Failed to write miner status")
+
+    def _settings_applied(self) -> None:
+        if self._loaded_fingerprint is None:
+            return
+        self._miner_status["settings_fingerprint"] = self._loaded_fingerprint
+        if self._applying_id is not None:
+            self._miner_status["applied_id"] = self._applying_id
+        self._applying_id = None
+        self._loaded_fingerprint = None
+        self._report_status("running")
+
+    def _read_control_action(self) -> dict[str, Any]:
+        request = read_miner_record(MINER_CONTROL_PATH)
+        request_id = request.get("id")
+        if (
+            isinstance(request_id, str) and request_id
+            and request_id not in (self._applying_id, self._miner_status.get("applied_id"))
+            and request.get("action") in ("reload", "restart")
+        ):
+            return request
+        return {}
 
     async def _control_poll_loop(self) -> None:
         while True:
             await asyncio.sleep(MINER_CONTROL_POLL_INTERVAL)
-            action = self._read_control_action()
-            if action is None:
+            request = self._read_control_action()
+            if not request:
                 continue
-            logger.info("Miner control action requested: %s", action)
-            self._pending_control_action = action
-            self._reset_control_file()
+            logger.info("Miner control action requested: %s", request["action"])
+            self._pending_control = request
             self._state_change.set()
             return
 
     def _raise_pending_control_action(self) -> None:
-        action = self._pending_control_action
-        if action is None:
+        if not self._pending_control or self.gui.close_requested:
             return
-        self._pending_control_action = None
-        if action == "reload":
+        request, self._pending_control = self._pending_control, {}
+        target_boot = request.get("boot_id")
+        # A prior boot may have been replaced while the request was being saved.
+        if request["action"] == "reload" or (target_boot and target_boot != self._miner_status["boot_id"]):
+            self._applying_id = request["id"]
             raise ReloadRequest()
         raise ExitRequest(0)
 
@@ -1237,7 +1264,8 @@ class Twitch:
         method = method.upper()
         if self.settings.proxy and "proxy" not in kwargs:
             kwargs["proxy"] = self.settings.proxy
-        logger.debug(f"Request: ({method=}, {url=}, {kwargs=})")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Request: %s %s", method, _log_url(url))
         session_timeout = timedelta(seconds=session.timeout.total or 0)
         backoff = ExponentialBackoff(maximum=3*60)
         for delay in backoff:
@@ -1254,9 +1282,10 @@ class Twitch:
                     session.request(method, url, **kwargs)
                 )
                 assert response is not None
-                logger.debug(f"Response: {response.status}: {response}")
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug("Response: %s %s", response.status, _log_url(response.url))
                 if response.status < 500:
-                    raw_response = await response.read()  # noqa: F841
+                    await self.gui.coro_unless_closed(response.read())
                     yield response
                     return
                 self.print(_("error", "site_down").format(seconds=round(delay)))
@@ -1268,8 +1297,13 @@ class Twitch:
                 if backoff.steps > 1:
                     # just so that quick retries that sometimes happen, aren't shown
                     self.print(
-                        _("error", "no_connection").format(seconds=round(delay), url=str(url))
+                        _("error", "no_connection").format(seconds=round(delay), url=_log_url(url))
                     )
+            except aiohttp.ClientError as exc:
+                error = type(exc).__name__
+                if isinstance(exc, aiohttp.ClientResponseError):
+                    error = f"{error}, HTTP {exc.status}"
+                raise RequestException(f"{method} {_log_url(url)} failed ({error})") from None
             finally:
                 if response is not None:
                     response.release()
@@ -1277,7 +1311,7 @@ class Twitch:
                 await asyncio.wait_for(self.gui.wait_until_closed(), timeout=delay)
 
     @overload
-    async def gql_request(self, ops: "GQLPersistedQuery") -> "JsonType":
+    async def gql_request(self, ops: "GQLPersistedQuery" | "GQLQuery") -> "JsonType":
         ...
 
     @overload
@@ -1285,11 +1319,17 @@ class Twitch:
         ...
 
     async def gql_request(
-        self, ops: "GQLPersistedQuery" | list["GQLPersistedQuery"]
+        self, ops: "GQLPersistedQuery" | "GQLQuery" | list["GQLPersistedQuery"]
     ) -> "JsonType" | list["JsonType"]:
-        gql_logger.debug(f"GQL Request: {ops}")
+        def operation_names() -> list[str]:
+            operations = ops if isinstance(ops, list) else [ops]
+            return [op.get("operationName", "unpersisted query") for op in operations]
+
+        if gql_logger.isEnabledFor(logging.DEBUG):
+            gql_logger.debug("GQL Request: %s", operation_names())
         backoff = ExponentialBackoff(maximum=60)
         single_retry: bool = True
+        campaign_details = set(operation_names()) == {GQL_QUERIES["CampaignDetails"]["operationName"]}
         for delay in backoff:
             async with self._qgl_limiter:
                 auth_state = await self.get_auth()
@@ -1300,14 +1340,32 @@ class Twitch:
                     headers=auth_state.headers(user_agent=self._client_type.USER_AGENT, gql=True),
                 ) as response:
                     response_json: "JsonType" | list["JsonType"] = await response.json()
-            gql_logger.debug(f"GQL Response: {response_json}")
             orig_response = response_json
             if isinstance(response_json, list):
                 response_list = response_json
             else:
                 response_list = [response_json]
+            if gql_logger.isEnabledFor(logging.DEBUG):
+                gql_logger.debug(
+                    "GQL Response: %s (%s with errors)", operation_names(),
+                    sum(
+                        isinstance(result, dict) and ("errors" in result or "error" in result)
+                        for result in response_list
+                    ),
+                )
             force_retry: bool = False
             for response_json in response_list:
+                if campaign_details:
+                    if not isinstance(response_json, dict):
+                        continue
+                    if "errors" in response_json and (
+                        not isinstance(errors := response_json["errors"], list) or not errors
+                        or any(
+                            not isinstance(error, dict) or not isinstance(error.get("message"), str)
+                            for error in errors
+                        )
+                    ):
+                        continue
                 if "errors" in response_json:
                     for error_dict in response_json["errors"]:
                         if "message" in error_dict:
@@ -1319,8 +1377,7 @@ class Twitch:
                                 )
                             ):
                                 logger.error(
-                                    f"Retrying a {error_dict['message']} for "
-                                    f"{response_json['extensions']['operationName']}"
+                                    "Retrying a %s for %s", error_dict["message"], operation_names()
                                 )
                                 single_retry = False
                                 if delay < 5:
@@ -1328,6 +1385,8 @@ class Twitch:
                                 force_retry = True
                                 break
                             elif error_dict["message"] == "server error":
+                                if campaign_details:
+                                    break
                                 data_dict: "JsonType" = response_json["data"]
                                 path: list[str] = error_dict.get("path", [])
                                 for key in path[:-1]:
@@ -1345,16 +1404,14 @@ class Twitch:
                                 force_retry = True
                                 break
                     else:
-                        raise GQLException(response_json['errors'])
+                        raise GQLException(f"Twitch returned GraphQL errors for {operation_names()}")
                 elif "error" in response_json:
-                    raise GQLException(
-                        f"{response_json['error']}: {response_json['message']}"
-                    )
+                    raise GQLException(f"Twitch returned a GraphQL error for {operation_names()}")
                 if force_retry:
                     break
             else:
                 return orig_response
-            await asyncio.sleep(delay)
+            await self.gui.coro_unless_closed(asyncio.sleep(delay))
         raise RuntimeError("Retry loop was broken")
 
     def on_channel_update(
@@ -1444,11 +1501,30 @@ class Twitch:
                 for cid in campaign_ids
             ]
         )
-        fetched_data: dict[str, "JsonType"] = {
-            (campaign_data := response_json["data"]["user"]["dropCampaign"])["id"]: campaign_data
-            for response_json in response_list
-        }
-        return self._merge_data(campaign_ids, fetched_data)
+        if not isinstance(response_list, list):
+            response_list = [response_list]
+        fetched_data: dict[str, "JsonType"] = {}
+        for response_json in response_list:
+            try:
+                campaign = response_json["data"]["user"]["dropCampaign"]
+            except (KeyError, TypeError):
+                continue
+            if (
+                not isinstance(campaign, dict)
+                or response_json.get("errors", []) != []
+                or "error" in response_json
+            ):
+                continue
+            cid = campaign.get("id")
+            if not isinstance(cid, str) or cid not in campaign_ids:
+                continue
+            try:
+                combined = self._merge_data(campaign_ids[cid], campaign)
+            except MinerException:
+                continue
+            if isinstance(combined.get("game"), dict) and isinstance(combined.get("timeBasedDrops"), list):
+                fetched_data[cid] = combined
+        return fetched_data
 
     async def fetch_inventory(self) -> None:
         status_update = self.gui.status.update

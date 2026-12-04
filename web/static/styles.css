@@ -1405,10 +1405,10 @@ select:focus {
   opacity: 0.62;
 }
 
-.list-item.insert-before::before,
-.list-item.insert-after::after {
+.list-item.insert-before::before {
   content: "";
   position: absolute;
+  top: -8px;
   left: 8px;
   right: 8px;
   z-index: 2;
@@ -1416,14 +1416,6 @@ select:focus {
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 0 3px rgba(54, 200, 181, 0.14);
-}
-
-.list-item.insert-before::before {
-  top: -8px;
-}
-
-.list-item.insert-after::after {
-  bottom: -8px;
 }
 
 .list-item.stale {

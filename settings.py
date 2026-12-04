@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from hashlib import sha256
+import json
+from pathlib import Path
 from typing import Any, TypedDict, TYPE_CHECKING
 
 from yarl import URL
@@ -40,9 +43,30 @@ default_settings: SettingsFile = {
 
 
 default_miner_overrides: MinerOverridesFile = {
-    "mine_all": False,
+    "mine_all": True,
     "enable_badges_emotes": False,
 }
+
+
+def public_settings(settings: SettingsFile, overrides: MinerOverridesFile) -> dict[str, Any]:
+    return {
+        "priority": list(settings["priority"]),
+        "exclude": sorted(settings["exclude"]),
+        "priority_mode": settings["priority_mode"].name,
+        **overrides,
+    }
+
+
+def settings_fingerprint(values: dict[str, Any]) -> str:
+    return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def read_miner_record(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 class Settings:
@@ -122,6 +146,9 @@ class Settings:
         self._settings_dirty.update(("exclude", "priority", "priority_mode"))
         self._altered = True
 
+    def fingerprint(self) -> str:
+        return settings_fingerprint(public_settings(self._settings, self._overrides))
+
     def reload(self) -> None:
         self._settings = json_load(SETTINGS_PATH, default_settings)
         self._overrides = json_load(MINER_OVERRIDES_PATH, default_miner_overrides)
@@ -144,7 +171,6 @@ class Settings:
             for name in settings_dirty:
                 current_settings[name] = self._settings[name]  # type: ignore[literal-required]
             json_save(SETTINGS_PATH, current_settings, sort=True)
-            self._settings = current_settings
             self._settings_dirty.clear()
 
         if overrides_dirty:
@@ -154,7 +180,6 @@ class Settings:
             for name in overrides_dirty:
                 current_overrides[name] = self._overrides[name]  # type: ignore[literal-required]
             json_save(MINER_OVERRIDES_PATH, current_overrides, sort=True)
-            self._overrides = current_overrides
             self._overrides_dirty.clear()
 
         self._altered = False

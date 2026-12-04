@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Any
+from uuid import uuid4
 
 import aiohttp
 from aiohttp import web
@@ -20,14 +21,6 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DROP_TRACKER_STREAM_INTERVAL = 2
 DROP_TRACKER_HEARTBEAT_INTERVAL = 15
-RELOAD_APPLIED_KEYS = {
-    "priority",
-    "exclude",
-    "priority_mode",
-    "mine_all",
-    "enable_badges_emotes",
-}
-
 FILE_LOCKS: dict[Path, asyncio.Lock] = {}
 
 import sys
@@ -39,15 +32,18 @@ from constants import (
     GQL_QUERIES,
     LOG_PATH,
     LOGIN_TOKEN_PATH,
-    MINER_APPLY_REQUIRED_PATH,
     MINER_CONTROL_PATH,
     MINER_OVERRIDES_PATH,
+    MINER_STATUS_PATH,
     PriorityMode,
     SETTINGS_PATH,
     STATE_DIR,
 )
 from drop_tracker import DROP_TRACKER_PATH, empty_drop_tracker, load_drop_tracker
-from settings import default_miner_overrides, default_settings
+from settings import (
+    default_miner_overrides, default_settings, public_settings, read_miner_record,
+    settings_fingerprint,
+)
 from utils import (
     CHARS_HEX_LOWER,
     _serialize,
@@ -138,102 +134,35 @@ def write_text_atomic_sync(file_path: Path, text: str) -> None:
                 os.unlink(temp_name)
 
 
-async def save_json_atomic(file_path: Path, data: dict[str, Any], *, sort: bool = False) -> None:
-    async with file_lock(file_path):
-        await asyncio.to_thread(write_json_atomic_sync, file_path, data, sort=sort)
-
-
 def load_settings() -> dict[str, Any]:
     return json_load(SETTINGS_PATH, default_settings)
-
-
-async def save_settings(settings: dict[str, Any]) -> None:
-    await save_json_atomic(SETTINGS_PATH, settings, sort=True)
 
 
 def load_miner_overrides() -> dict[str, Any]:
     return json_load(MINER_OVERRIDES_PATH, default_miner_overrides)
 
 
-async def save_miner_overrides(overrides: dict[str, Any]) -> None:
-    await save_json_atomic(MINER_OVERRIDES_PATH, overrides, sort=True)
+def pending_control(status: dict[str, Any]) -> dict[str, Any]:
+    control = read_miner_record(MINER_CONTROL_PATH)
+    request_id = control.get("id")
+    if (
+        isinstance(request_id, str) and request_id and request_id != status.get("applied_id")
+        and control.get("action") in ("reload", "restart")
+    ):
+        return control
+    return {}
 
 
-def empty_apply_status() -> dict[str, Any]:
-    return {
-        "reload_required": False,
-        "restart_required": False,
-        "reload_keys": [],
-        "restart_keys": [],
-        "updated_at": None,
-    }
-
-
-def load_apply_status() -> dict[str, Any]:
-    if not MINER_APPLY_REQUIRED_PATH.exists():
-        return empty_apply_status()
-    try:
-        status = json_load(MINER_APPLY_REQUIRED_PATH, empty_apply_status(), merge=False)
-    except Exception:
-        return empty_apply_status()
-    reload_keys = [str(key) for key in status.get("reload_keys") or []]
-    restart_keys = [str(key) for key in status.get("restart_keys") or []]
-    return {
-        "reload_required": bool(reload_keys or status.get("reload_required", False)),
-        "restart_required": bool(restart_keys or status.get("restart_required", False)),
-        "reload_keys": reload_keys,
-        "restart_keys": restart_keys,
-        "updated_at": status.get("updated_at"),
-    }
-
-
-def load_pending_control_action() -> str | None:
-    # The miner resets this file to "none" once it picks the request up, so a
-    # value that stays set means nothing is running to act on it.
-    try:
-        control = json_load(MINER_CONTROL_PATH, {"action": "none"}, merge=False)
-    except Exception:
-        return None
-    action = control.get("action") if isinstance(control, dict) else None
-    return action if action in ("reload", "restart") else None
-
-
-async def mark_apply_required(changed_keys: set[str]) -> None:
-    if not changed_keys:
-        return
-    async with file_lock(MINER_APPLY_REQUIRED_PATH):
-        current = load_apply_status()
-        reload_keys = set(current.get("reload_keys") or [])
-        restart_keys = set(current.get("restart_keys") or [])
-        reload_keys.update(key for key in changed_keys if key in RELOAD_APPLIED_KEYS)
-        status = {
-            "reload_required": bool(reload_keys),
-            "restart_required": bool(restart_keys),
-            "reload_keys": sorted(reload_keys),
-            "restart_keys": sorted(restart_keys),
-            "updated_at": isonow(),
-        }
-        await asyncio.to_thread(
-            write_json_atomic_sync,
-            MINER_APPLY_REQUIRED_PATH,
-            status,
-            sort=True,
-        )
-
-
-async def queue_miner_action(action: str) -> dict[str, Any]:
-    payload = {
-        "action": action,
-        "requested_at": isonow(),
-    }
+async def queue_miner_action(request: web.Request, action: str) -> web.Response:
+    body = await request_object(request) if request.can_read_body else {}
     async with file_lock(MINER_CONTROL_PATH):
-        await asyncio.to_thread(
-            write_json_atomic_sync,
-            MINER_CONTROL_PATH,
-            payload,
-            sort=True,
-        )
-    return payload
+        status = read_miner_record(MINER_STATUS_PATH)
+        pending = pending_control(status)
+        if body.get("retry_id") != pending.get("id"):
+            raise web.HTTPConflict(text="The pending miner request changed. Refresh its status before retrying.")
+        control = {"id": uuid4().hex, "action": action, "boot_id": status.get("boot_id")}
+        await asyncio.to_thread(write_json_atomic_sync, MINER_CONTROL_PATH, control)
+    return web.json_response({"status": "queued", **control}, status=202)
 
 
 def empty_drops_cache() -> dict[str, Any]:
@@ -242,6 +171,7 @@ def empty_drops_cache() -> dict[str, Any]:
         "campaigns": [],
         "games": [],
         "normal_order": [],
+        "unavailable_campaigns": 0,
     }
 
 
@@ -256,6 +186,7 @@ def serialize_drops_cache(cache: dict[str, Any]) -> dict[str, Any]:
         "campaigns": list(cache.get("campaigns") or []),
         "games": list(cache.get("games") or []),
         "normal_order": list(cache.get("normal_order") or []),
+        "unavailable_campaigns": cache.get("unavailable_campaigns", 0),
     }
 
 
@@ -271,53 +202,35 @@ def load_drops_cache() -> dict[str, Any]:
 
 async def save_drops_cache(data: dict[str, Any]) -> dict[str, Any]:
     async with file_lock(WEB_CACHE_PATH):
-        previous_order = list(load_drops_cache().get("normal_order") or [])
-        games = list(data.get("games") or [])
-        known = {str(game.get("name")) for game in games if game.get("name")}
         cache = {
             "refreshed_at": isonow(),
-            "campaigns": list(data.get("campaigns") or []),
-            "games": games,
-            "normal_order": [name for name in previous_order if name in known],
+            **data,
+            "normal_order": load_drops_cache()["normal_order"],
         }
         await asyncio.to_thread(write_json_atomic_sync, WEB_CACHE_PATH, cache, sort=True)
         return cache
 
 
-async def save_normal_order(normal_order: list[str]) -> dict[str, Any]:
+async def save_normal_order(
+    normal_order: list[str], base_normal_order: list[str] | None = None,
+) -> dict[str, Any]:
     async with file_lock(WEB_CACHE_PATH):
         cache = load_drops_cache()
+        previous_order = cache["normal_order"]
+        if base_normal_order is not None and previous_order != base_normal_order:
+            raise web.HTTPConflict(text="The Normal list changed. Reload the page and try again.")
         known = {str(game.get("name")) for game in cache.get("games", []) if game.get("name")}
-        ordered = []
-        seen = set()
-        for name in normal_order:
-            if name in known and name not in seen:
-                ordered.append(name)
-                seen.add(name)
-        cache["normal_order"] = ordered
+        visible = iter(dict.fromkeys(name for name in normal_order if name in known))
+        slots = [next(visible, None) if name in known else name for name in previous_order]
+        cache["normal_order"] = [name for name in slots if name is not None] + list(visible)
         await asyncio.to_thread(write_json_atomic_sync, WEB_CACHE_PATH, cache, sort=True)
         return cache
-
-
-def serialize_settings(settings: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
-    priority_mode = settings.get("priority_mode", PriorityMode.PRIORITY_ONLY)
-    if isinstance(priority_mode, PriorityMode):
-        priority_mode_name = priority_mode.name
-    else:
-        priority_mode_name = str(priority_mode)
-    return {
-        "priority": list(settings.get("priority", [])),
-        "exclude": list(settings.get("exclude", [])),
-        "priority_mode": priority_mode_name,
-        "mine_all": bool(overrides.get("mine_all", False)),
-        "enable_badges_emotes": bool(overrides.get("enable_badges_emotes", False)),
-    }
 
 
 def parse_priority_mode(value: Any) -> PriorityMode:
     if isinstance(value, PriorityMode):
         return value
-    if isinstance(value, int):
+    if type(value) is int:
         return PriorityMode(value)
     if isinstance(value, str):
         try:
@@ -431,14 +344,38 @@ def gql_error_messages(response: Any) -> list[str]:
     if not isinstance(response, dict):
         return []
     messages: list[str] = []
-    for error in response.get("errors") or []:
+    errors = response.get("errors", [])
+    if not isinstance(errors, list):
+        return ["malformed errors in Twitch response"]
+    for error in errors:
         if isinstance(error, dict):
             messages.append(str(error.get("message") or error))
         else:
             messages.append(str(error))
-    if response.get("error"):
+    if "error" in response:
         messages.append(f"{response['error']}: {response.get('message', '')}".rstrip(": "))
     return messages
+
+
+def campaign_detail(response: Any, campaign_id: str) -> dict[str, Any] | None:
+    user = dig(response, "data", "user")
+    data = dig(user, "dropCampaign")
+    if data is not None and dig(data, "id") != campaign_id:
+        raise ValueError("campaign ID is missing or does not match the request")
+    if isinstance(response, dict) and "error" not in response:
+        errors = response.get("errors", [])
+        if errors == [] and isinstance(user, dict) and "dropCampaign" in user:
+            return data
+        if data is None and isinstance(errors, list) and errors and all(
+            isinstance(error, dict)
+            and error.get("message") == "server error"
+            and isinstance(path := error.get("path"), list)
+            and path[-1:] == ["dropCampaign"]
+            for error in errors
+        ):
+            return None
+    reason = "; ".join(gql_error_messages(response))
+    raise ValueError(reason or describe_missing(response, "data", "user", "dropCampaign"))
 
 
 def extract_game_name(game: dict[str, Any] | None) -> str:
@@ -477,7 +414,12 @@ def serialize_drop(drop: dict[str, Any]) -> dict[str, Any]:
 
 
 def serialize_campaign(campaign: dict[str, Any]) -> dict[str, Any]:
-    game = campaign.get("game") or {}
+    game = campaign.get("game")
+    if not isinstance(game, dict) or not isinstance(game.get("displayName") or game.get("name"), str):
+        raise ValueError("campaign game is missing or malformed")
+    drops = campaign.get("timeBasedDrops")
+    if drops is not None and not isinstance(drops, list):
+        raise ValueError("campaign drops are malformed")
     linked = dig(campaign, "self", "isAccountConnected")
     return {
         "id": campaign.get("id"),
@@ -494,7 +436,7 @@ def serialize_campaign(campaign: dict[str, Any]) -> dict[str, Any]:
         },
         "drops": [
             serialize_drop(drop)
-            for drop in (campaign.get("timeBasedDrops") or [])
+            for drop in (drops or [])
         ],
     }
 
@@ -527,80 +469,85 @@ async def fetch_campaigns(
         campaigns_response = await gql_request(
             session, GQL_QUERIES["Campaigns"], headers
         )
-        current_user = dig(campaigns_response, "data", "currentUser")
-        if not isinstance(current_user, dict):
-            reason = "; ".join(gql_error_messages(campaigns_response)) or "no user in the response"
+        available_list = dig(campaigns_response, "data", "currentUser", "dropCampaigns")
+        errors = gql_error_messages(campaigns_response)
+        if errors or not isinstance(available_list, list) or any(
+            not isinstance(c, dict) or not all(
+                isinstance(c.get(key), str) and c[key] for key in ("id", "status")
+            )
+            for c in (available_list or [])
+        ):
+            reason = "; ".join(errors) or "the campaign list is missing or malformed"
             raise web.HTTPBadGateway(
                 text=f"Twitch returned no campaign data for this account ({reason})."
             )
-        available_list = current_user.get("dropCampaigns") or []
         applicable_statuses = {"ACTIVE", "UPCOMING"}
-        available_campaigns = [
-            c for c in available_list if c.get("status") in applicable_statuses
-        ]
+        campaign_ids = list(dict.fromkeys(
+            c["id"] for c in available_list if c["status"] in applicable_statuses
+        ))
+        total = len(campaign_ids)
         if progress_callback:
-            await progress_callback(0, len(available_campaigns), "Loading campaign details")
+            await progress_callback(0, total, "Loading campaign details")
 
-        async def load_details(channel_login: str) -> tuple[list[dict[str, Any]], list[str]]:
-            found: list[dict[str, Any]] = []
-            problems: list[str] = []
-            processed = 0
-            for batch in chunk(available_campaigns, 20):
-                ops = [
-                    GQL_QUERIES["CampaignDetails"].with_variables(
-                        {"channelLogin": channel_login, "dropID": c["id"]}
-                    )
-                    for c in batch
-                ]
-                response_list = await gql_request(session, ops, headers)
-                if not isinstance(response_list, list):
-                    response_list = [response_list]
-                for response in response_list:
-                    data = dig(response, "data", "user", "dropCampaign")
-                    if data:
-                        found.append(data)
-                    else:
-                        problems.extend(
-                            gql_error_messages(response)
-                            or [describe_missing(response, "data", "user", "dropCampaign")]
-                        )
-                processed += len(batch)
-                if progress_callback:
-                    await progress_callback(
-                        processed, len(available_campaigns), "Loading campaign details"
-                    )
-            return found, problems
-
-        detailed_campaigns: list[dict[str, Any]] = []
-        detail_errors: list[str] = []
+        details: dict[str, tuple[dict[str, Any], Any]] = {}
+        problems: list[str] = []
         # The miner passes the numeric user id as channelLogin; the login name is the fallback.
         channel_logins = [v for v in dict.fromkeys((auth.user_id, auth.login)) if v]
-        for channel_login in channel_logins or [auth.user_id]:
-            detailed_campaigns, problems = await load_details(channel_login)
-            detail_errors.extend(problems)
-            if detailed_campaigns or not available_campaigns:
+        for channel_login in channel_logins:
+            pending = [cid for cid in campaign_ids if cid not in details]
+            if not pending:
                 break
+            problems = []
+            processed = total - len(pending)
+            for batch in chunk(pending, 20):
+                ops = [
+                    GQL_QUERIES["CampaignDetails"].with_variables(
+                        {"channelLogin": channel_login, "dropID": cid}
+                    )
+                    for cid in batch
+                ]
+                try:
+                    responses = await gql_request(session, ops, headers)
+                except (aiohttp.ClientError, TimeoutError, web.HTTPException, ValueError) as exc:
+                    problems.append(f"Twitch detail request failed ({str(exc) or type(exc).__name__})")
+                else:
+                    if not isinstance(responses, list):
+                        responses = [responses]
+                    if len(responses) != len(batch):
+                        problems.append("Twitch returned the wrong number of campaign details")
+                    if len(responses) <= len(batch):
+                        for cid, response in zip(batch, responses):
+                            try:
+                                data = campaign_detail(response, cid)
+                                if data is not None:
+                                    details[cid] = (
+                                        serialize_campaign(data), data["game"].get("boxArtURL")
+                                    )
+                            except (ValueError, TypeError, AttributeError) as exc:
+                                problems.append(str(exc))
+                processed += len(batch)
+                if progress_callback:
+                    await progress_callback(processed, total, "Loading campaign details")
 
-    if available_campaigns and not detailed_campaigns:
-        reason = "; ".join(dict.fromkeys(detail_errors)) or "no campaign details in the responses"
+    if problems or (campaign_ids and not channel_logins):
+        reason = "; ".join(dict.fromkeys(problems)) or "Twitch returned no account login"
         raise web.HTTPBadGateway(
-            text=f"Twitch returned no details for {len(available_campaigns)} campaigns ({reason})."
+            text=f"Twitch did not provide campaign details ({reason}). The cached list was kept."
         )
 
-    games = {}
-    for campaign in detailed_campaigns:
-        game = campaign.get("game") or {}
-        name = extract_game_name(game)
-        if name not in games:
-            games[name] = {
-                "id": game.get("id"),
-                "name": name,
-                "image_url": game.get("boxArtURL"),
-            }
+    games: dict[str, dict[str, Any]] = {}
+    campaigns = []
+    for cid in campaign_ids:
+        if cid in details:
+            campaign, image_url = details[cid]
+            campaigns.append(campaign)
+            game = campaign["game"]
+            games.setdefault(game["name"], {**game, "image_url": image_url})
 
     return {
-        "campaigns": [serialize_campaign(c) for c in detailed_campaigns],
+        "campaigns": campaigns,
         "games": sorted(games.values(), key=lambda g: g["name"].lower()),
+        "unavailable_campaigns": total - len(details),
     }
 
 
@@ -611,76 +558,84 @@ async def handle_index(_request: web.Request) -> web.FileResponse:
 async def handle_settings_get(_request: web.Request) -> web.Response:
     settings = load_settings()
     overrides = load_miner_overrides()
-    return web.json_response(serialize_settings(settings, overrides))
+    return web.json_response(public_settings(settings, overrides))
+
+
+async def request_object(request: web.Request) -> dict[str, Any]:
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text="Expected a JSON object.") from exc
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(text="Expected a JSON object.")
+    return payload
+
+
+def parse_setting(key: str, value: Any) -> Any:
+    if key in ("priority", "exclude"):
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise ValueError(f"{key} must be a list of game names.")
+        return set(value) if key == "exclude" else value
+    if key == "priority_mode":
+        return parse_priority_mode(value)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false.")
+    return value
 
 
 async def handle_settings_post(request: web.Request) -> web.Response:
-    payload = await request.json()
+    payload = await request_object(request)
+    base = payload.get("base", {})
+    if not isinstance(base, dict):
+        raise web.HTTPBadRequest(text="The base settings must be a JSON object.")
     async with file_lock(SETTINGS_PATH):
         async with file_lock(MINER_OVERRIDES_PATH):
             settings = load_settings()
             overrides = load_miner_overrides()
-            changed_keys: set[str] = set()
-
-            if "priority" in payload:
-                next_priority = [str(item) for item in payload["priority"]]
-                if list(settings.get("priority", [])) != next_priority:
-                    changed_keys.add("priority")
-                settings["priority"] = next_priority
-            if "exclude" in payload:
-                next_exclude = {str(item) for item in payload["exclude"]}
-                if set(settings.get("exclude", set())) != next_exclude:
-                    changed_keys.add("exclude")
-                settings["exclude"] = next_exclude
-            if "priority_mode" in payload:
-                next_priority_mode = parse_priority_mode(payload["priority_mode"])
-                if settings.get("priority_mode") != next_priority_mode:
-                    changed_keys.add("priority_mode")
-                settings["priority_mode"] = next_priority_mode
-            if "mine_all" in payload:
-                next_mine_all = bool(payload["mine_all"])
-                if bool(overrides.get("mine_all", False)) != next_mine_all:
-                    changed_keys.add("mine_all")
-                overrides["mine_all"] = next_mine_all
-            if "enable_badges_emotes" in payload:
-                next_enable_badges_emotes = bool(payload["enable_badges_emotes"])
-                if bool(overrides.get("enable_badges_emotes", False)) != next_enable_badges_emotes:
-                    changed_keys.add("enable_badges_emotes")
-                overrides["enable_badges_emotes"] = next_enable_badges_emotes
-
-            await asyncio.gather(
-                asyncio.to_thread(write_json_atomic_sync, SETTINGS_PATH, settings, sort=True),
-                asyncio.to_thread(
-                    write_json_atomic_sync,
-                    MINER_OVERRIDES_PATH,
-                    overrides,
-                    sort=True,
-                ),
-            )
-            await mark_apply_required(changed_keys)
-            return web.json_response(serialize_settings(settings, overrides))
+            current = public_settings(settings, overrides)
+            values = {**settings, **overrides}
+            try:
+                for key in base.keys() & current.keys():
+                    if parse_setting(key, base[key]) != values[key]:
+                        return web.json_response(current, status=409)
+                changes = {
+                    key: parse_setting(key, payload[key]) for key in payload.keys() & current.keys()
+                }
+            except ValueError as exc:
+                raise web.HTTPBadRequest(text=str(exc)) from exc
+            for path, destination in ((SETTINGS_PATH, settings), (MINER_OVERRIDES_PATH, overrides)):
+                updates = {
+                    key: value for key, value in changes.items()
+                    if key in destination and destination[key] != value
+                }
+                if updates:
+                    destination.update(updates)
+                    await asyncio.to_thread(write_json_atomic_sync, path, destination, sort=True)
+            return web.json_response(public_settings(settings, overrides))
 
 
 async def handle_miner_status(_request: web.Request) -> web.Response:
-    return web.json_response(
-        {**load_apply_status(), "action_pending": load_pending_control_action()}
-    )
+    status = read_miner_record(MINER_STATUS_PATH)
+    pending = pending_control(status)
+    saved = public_settings(load_settings(), load_miner_overrides())
+    applied = status.get("settings_fingerprint")
+    if applied is None:
+        applied = settings_fingerprint(public_settings(default_settings, default_miner_overrides))
+    return web.json_response({
+        "state": status.get("state"),
+        "reload_required": settings_fingerprint(saved) != applied,
+        "pending_id": pending.get("id"),
+        "action_pending": pending.get("action"),
+        "applied_id": status.get("applied_id"),
+    })
 
 
-async def handle_miner_reload(_request: web.Request) -> web.Response:
-    payload = await queue_miner_action("reload")
-    return web.json_response(
-        {"status": "queued", **payload},
-        status=202,
-    )
+async def handle_miner_reload(request: web.Request) -> web.Response:
+    return await queue_miner_action(request, "reload")
 
 
-async def handle_miner_restart(_request: web.Request) -> web.Response:
-    payload = await queue_miner_action("restart")
-    return web.json_response(
-        {"status": "queued", **payload},
-        status=202,
-    )
+async def handle_miner_restart(request: web.Request) -> web.Response:
+    return await queue_miner_action(request, "restart")
 
 
 async def handle_auth_get(_request: web.Request) -> web.Response:
@@ -750,9 +705,16 @@ async def handle_drops_get(_request: web.Request) -> web.Response:
 
 
 async def handle_drops_normal_order(request: web.Request) -> web.Response:
-    payload = await request.json()
-    normal_order = [str(item) for item in payload.get("normal_order", [])]
-    return web.json_response(await save_normal_order(normal_order))
+    payload = await request_object(request)
+    keys = ("normal_order", "base_normal_order") if "base_normal_order" in payload else ("normal_order",)
+    if any(
+        not isinstance(names := payload.get(key), list)
+        or not all(isinstance(name, str) for name in names)
+        for key in keys
+    ):
+        raise web.HTTPBadRequest(text="Expected Normal list orders as lists of game names.")
+    cache = await save_normal_order(payload["normal_order"], payload.get("base_normal_order"))
+    return web.json_response(cache)
 
 
 def active_refresh_job(app: web.Application) -> RefreshJob | None:
@@ -795,7 +757,12 @@ async def run_drops_refresh(_app: web.Application, job: RefreshJob) -> None:
         job.message = "Refresh failed"
     else:
         job.status = "complete"
-        job.message = "Refresh complete"
+        unavailable = cache["unavailable_campaigns"]
+        noun = "campaign" if unavailable == 1 else "campaigns"
+        job.message = (
+            f"{unavailable} {noun} unavailable from Twitch"
+            if unavailable else "Refresh complete"
+        )
         job.cache = cache
         job.progress = max(job.progress, job.total)
     finally:
@@ -904,7 +871,7 @@ async def handle_drop_tracker_stream(request: web.Request) -> web.StreamResponse
 
 
 def log_candidates() -> list[Path]:
-    return [ALT_LOG_PATH, LOG_PATH]
+    return [LOG_PATH, ALT_LOG_PATH]
 
 
 def log_path() -> Path | None:

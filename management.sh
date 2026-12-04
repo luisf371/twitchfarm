@@ -14,12 +14,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 
 STATE_ROOT="./state"
-SHARED_CACHE="./shared-cache"
 COMPOSE_FILE="./docker-compose-multi.yml"
 # Docker Compose project names must be lowercase and start with a letter or digit
 INSTANCE_RE='^[a-z0-9][a-z0-9_-]*$'
 
-mkdir -p "$STATE_ROOT" "$SHARED_CACHE"
+mkdir -p "$STATE_ROOT"
 
 pause() {
     printf "\nPress Enter to continue..."
@@ -253,7 +252,7 @@ create_instance() {
             "$PORT_RANGE_START" "$((PORT_RANGE_START + PORT_RANGE_SIZE - 1))"
         return 1
     }
-    mkdir -p "$STATE_ROOT/$instance" "$SHARED_CACHE"
+    mkdir -p "$STATE_ROOT/$instance"
     env_file="$(env_file_for "$instance")"
     {
         printf "INSTANCE=%s\n" "$instance"
@@ -262,8 +261,8 @@ create_instance() {
     } > "$env_file"
     printf "Created %s on http://localhost:%s\n" "$instance" "$port"
     container_can_write "$STATE_ROOT/$instance" || printf \
-        "Warning: the container user (uid 1000) cannot write %s. Fix: sudo chown -R 1000:1000 %s %s\n" \
-        "$STATE_ROOT/$instance" "$STATE_ROOT/$instance" "$SHARED_CACHE"
+        "Warning: the container user (uid 1000) cannot write %s. Fix: sudo chown -R 1000:1000 %s\n" \
+        "$STATE_ROOT/$instance" "$STATE_ROOT/$instance"
     printf "No settings.json or cookies.jar were copied; first login will create account state for this instance.\n"
 }
 
@@ -332,9 +331,15 @@ remove_instance() {
     printf "Delete %s/%s? Type DELETE to confirm: " "$STATE_ROOT" "$instance"
     read -r answer
     if [[ "$answer" == "DELETE" ]]; then
-        compose_for "$instance" down
-        rm -rf -- "$STATE_ROOT/$instance"
-        printf "Removed %s. Shared cache was left intact.\n" "$instance"
+        if ! compose_for "$instance" down; then
+            printf "Could not stop %s. Instance files were kept.\n" "$instance" >&2
+            return 1
+        fi
+        if ! rm -rf -- "$STATE_ROOT/$instance"; then
+            printf "Could not delete %s/%s.\n" "$STATE_ROOT" "$instance" >&2
+            return 1
+        fi
+        printf "Removed %s.\n" "$instance"
     else
         printf "Removal cancelled.\n"
     fi
@@ -346,12 +351,6 @@ doctor() {
     declare -A seen_ports=()
 
     [[ -f "$COMPOSE_FILE" ]] || { printf "Missing %s\n" "$COMPOSE_FILE"; failed=1; }
-    [[ -d "$SHARED_CACHE" ]] || { printf "Missing %s\n" "$SHARED_CACHE"; failed=1; }
-    container_can_write "$SHARED_CACHE" || {
-        printf "%s is not writable by the container user (uid 1000). Fix: sudo chown -R 1000:1000 %s\n" \
-            "$SHARED_CACHE" "$SHARED_CACHE"
-        failed=1
-    }
 
     while IFS= read -r instance; do
         valid_instance_name "$instance" || { printf "Invalid instance folder: %s\n" "$instance"; failed=1; }

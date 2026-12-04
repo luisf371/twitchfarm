@@ -18,7 +18,6 @@ from utils import (
     task_wrapper,
     create_nonce,
     json_minify,
-    format_traceback,
     AwaitableValue,
     ExponentialBackoff,
 )
@@ -181,8 +180,8 @@ class Websocket:
                     ws_logger.info(f"Websocket[{self._idx}] stopped.")
                     self.set_status(_("gui", "websocket", "disconnected"))
                     return
-            except Exception:
-                ws_logger.exception(f"Exception in Websocket[{self._idx}]")
+            except Exception as exc:
+                ws_logger.error("Exception in Websocket[%s]: %s", self._idx, type(exc).__name__)
             self.set_status(_("gui", "websocket", "reconnecting"))
             ws_logger.warning(f"Websocket[{self._idx}] reconnecting...")
 
@@ -209,7 +208,7 @@ class Websocket:
         removed = self._submitted.difference(current)
         if removed:
             topics_list = list(map(str, removed))
-            ws_logger.debug(f"Websocket[{self._idx}]: Removing topics: {', '.join(topics_list)}")
+            ws_logger.debug("Websocket[%s]: Removing topics: %s", self._idx, topics_list)
             for topics in chunk(topics_list, 20):
                 await self.send(
                     {
@@ -225,7 +224,7 @@ class Websocket:
         added = current.difference(self._submitted)
         if added:
             topics_list = list(map(str, added))
-            ws_logger.debug(f"Websocket[{self._idx}]: Adding topics: {', '.join(topics_list)}")
+            ws_logger.debug("Websocket[%s]: Adding topics: %s", self._idx, topics_list)
             for topics in chunk(topics_list, 20):
                 await self.send(
                     {
@@ -250,7 +249,7 @@ class Websocket:
                 raw_message: aiohttp.WSMessage = await ws.receive(timeout=timeout)
             except aiohttp.ClientConnectionError:
                 raise WebsocketClosed(received=False)
-            ws_logger.debug(f"Websocket[{self._idx}] received: {raw_message}")
+            ws_logger.debug("Websocket[%s] received a %s frame", self._idx, raw_message.type.name)
             if raw_message.type is WSMsgType.TEXT:
                 message: JsonType = json.loads(raw_message.data)
                 messages.append(message)
@@ -262,11 +261,11 @@ class Websocket:
                 pass  # skip these
             elif raw_message.type is WSMsgType.ERROR:
                 ws_logger.error(
-                    f"Websocket[{self._idx}] error: {format_traceback(raw_message.data)}"
+                    "Websocket[%s] frame error: %s", self._idx, type(raw_message.data).__name__
                 )
                 raise WebsocketClosed()
             else:
-                ws_logger.error(f"Websocket[{self._idx}] error: Unknown message: {raw_message}")
+                ws_logger.error("Websocket[%s] received an unknown frame", self._idx)
 
     def _handle_message(self, message):
         # request the assigned topic to process the response
@@ -299,7 +298,7 @@ class Websocket:
                 ws_logger.warning(f"Websocket[{self._idx}] requested reconnect.")
                 self.request_reconnect()
             else:
-                ws_logger.warning(f"Websocket[{self._idx}] received unknown payload: {message}")
+                ws_logger.warning("Websocket[%s] received an unknown payload", self._idx)
 
     def add_topics(self, topics_set: set[WebsocketTopic]):
         changed: bool = False
@@ -329,7 +328,7 @@ class Websocket:
             await ws.send_json(message, dumps=json_minify)
         except aiohttp.ClientConnectionError:
             raise WebsocketClosed(received=False)
-        ws_logger.debug(f"Websocket[{self._idx}] sent: {message}")
+        ws_logger.debug("Websocket[%s] sent: %s", self._idx, message["type"])
 
 
 class WebsocketPool:

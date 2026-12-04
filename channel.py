@@ -9,7 +9,6 @@ from base64 import b64encode
 from functools import cached_property
 from typing import Any, SupportsInt, cast, TYPE_CHECKING
 
-import aiohttp
 from yarl import URL
 
 from utils import Game, json_minify, isonow
@@ -146,14 +145,13 @@ class Stream:
                 if isinstance(available_json, list):
                     available_json = available_json[0]
                 if "error" in available_json:
-                    logger.error(f"Stream URL get error: \"{available_json['error']}\"")
+                    logger.error("Twitch returned a stream quality error for %s", self.channel._login)
                     self.channel.set_offline()
                 return None
             # pick the last URL from the list, usually with the lowest quality stream
             self._stream_url = cast(URLType, URL(available_qualities.strip().split("\n")[-1]))
-        except (aiohttp.InvalidURL, ValueError):
-            self.channel._twitch.print(available_qualities)
-            raise
+        except ValueError:
+            raise MinerException(f"Invalid stream quality playlist for {self.channel._login}") from None
         return self._stream_url
 
 
@@ -341,6 +339,8 @@ class Channel:
     async def get_stream(self) -> Stream | None:
         try:
             response: JsonType = await self._twitch.gql_request(self.stream_gql)
+        except (ExitRequest, ReloadRequest):
+            raise
         except MinerException as exc:
             raise MinerException(f"Channel: {self._login}") from exc
         channel_data: JsonType | None = response["data"]["user"]
@@ -357,6 +357,8 @@ class Channel:
                 available_drops_campaigns: JsonType = await self._twitch.gql_request(
                     GQL_QUERIES["AvailableDrops"].with_variables({"channelID": str(self.id)})
                 )
+            except (ExitRequest, ReloadRequest):
+                raise
             except MinerException:
                 logger.log(CALL, f"AvailableDrops GQL call failed for channel: {self._login}")
             else:
@@ -461,14 +463,17 @@ class Channel:
             if isinstance(available_json, list):
                 available_json = available_json[0]
             if "error" in available_json:
-                logger.error(f"Send watch error: \"{available_json['error']}\"")
+                logger.error("Twitch returned a stream chunk error for %s", self._login)
             return False
         # the list contains ~15 chunks of the stream at ~2s intervals
-        chunks_list: list[URLType] = [
-            URLType(chunk)
-            for chunk in available_chunks.strip().split("\n")
-            if chunk.startswith("http")
-        ]
+        try:
+            chunks_list: list[URLType] = [
+                URLType(chunk)
+                for chunk in available_chunks.strip().split("\n")
+                if chunk.startswith("http")
+            ]
+        except ValueError:
+            raise MinerException(f"Invalid stream chunk playlist for {self._login}") from None
         for stream_chunk_url in chunks_list:
             # sending a HEAD request is enough to advance the drops,
             # without downloading the actual stream data

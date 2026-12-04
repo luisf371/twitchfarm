@@ -15,7 +15,7 @@ services:
     volumes:
       - ./:/app
     # --log writes log.txt so the Web GUI console can tail miner output
-    command: ["python", "main.py", "--cli", "--all", "-vv", "--log"]
+    command: ["python", "main.py", "--cli", "-vv", "--log"]
     restart: unless-stopped
   twitch-drops-web:
     build: .

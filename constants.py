@@ -98,9 +98,7 @@ def _env_path(name: str, default: Path) -> Path:
 
 
 STATE_DIR = _env_path("TWITCH_MINER_STATE_DIR", WORKING_DIR)
-CACHE_PATH = _env_path("TWITCH_MINER_CACHE_DIR", Path(WORKING_DIR, "cache"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
-CACHE_PATH.mkdir(parents=True, exist_ok=True)
 # Development paths
 VENV_PATH = Path(WORKING_DIR, "env")
 SITE_PACKAGES_PATH = Path(VENV_PATH, SYS_SITE_PACKAGES)
@@ -112,17 +110,13 @@ LANG_PATH = _resource_path("lang")
 LOG_PATH = Path(STATE_DIR, "log.txt")
 DUMP_PATH = Path(STATE_DIR, "dump.dat")
 LOCK_PATH = Path(STATE_DIR, "lock.file")
-CACHE_DB = Path(CACHE_PATH, "cache.json")
-if "TWITCH_MINER_CACHE_DIR" not in os.environ:
-    legacy_cache_db = Path(CACHE_PATH, "mapping.json")
-    if legacy_cache_db.exists() and not CACHE_DB.exists():
-        CACHE_DB = legacy_cache_db
 COOKIES_PATH = Path(STATE_DIR, "cookies.jar")
 SETTINGS_PATH = Path(STATE_DIR, "settings.json")
 MINER_OVERRIDES_PATH = Path(STATE_DIR, "miner_overrides.json")
 DROP_TRACKER_PATH = Path(STATE_DIR, "drop_tracker.json")
+# The WebGUI writes requests. The miner publishes its own status and acknowledgments.
 MINER_CONTROL_PATH = Path(STATE_DIR, "miner_control.json")
-MINER_APPLY_REQUIRED_PATH = Path(STATE_DIR, "miner_apply_required.json")
+MINER_STATUS_PATH = Path(STATE_DIR, "miner_status.json")
 # pasted login redirect URL (or bare token), written by the WebGUI or by hand
 LOGIN_TOKEN_PATH = Path(STATE_DIR, "login_token.txt")
 MINER_CONTROL_POLL_INTERVAL = 2.0

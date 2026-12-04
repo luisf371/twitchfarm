@@ -10,6 +10,8 @@ __pycache__
 *.pyd
 
 log.txt
+log.txt.*
+logs
 dump.dat
 cookies.jar
 login_token.txt
@@ -28,6 +30,7 @@ miner_overrides.json
 web_cache.json
 drop_tracker.json
 miner_control.json
+miner_status.json
 miner_apply_required.json
 
 # Some Docker/BuildKit setups choke on non-UTF-8-normalized filenames
