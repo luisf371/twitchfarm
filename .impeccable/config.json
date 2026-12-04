@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "web/static/index.html"
+        ],
+        "createdAt": "2026-12-04T20:11:47.790Z",
+        "reason": "Agent verified the current reward image starts hidden and receives its source from tracker data when available."
+      }
+    ]
+  }
+}

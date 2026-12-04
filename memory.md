@@ -146,3 +146,4 @@
 - Hand-written fixture `settings.json`: `exclude` must be `{"__type": "set", "data": [...]}` and `priority_mode` `{"__type": "PriorityMode", "data": <int>}`; `merge_json` resets other types to defaults.
 - `web/server.py` sends `Cache-Control: no-cache` for `/` and `/static/`: without it Chrome kept `app.js` for days by heuristic freshness, even across F5, hiding updates.
 - `management.sh` entry 6 runs `git pull --ff-only` before `up --build`; a failed pull aborts. Git replaces the running script (new inode), so bash finishes the old copy safely.
+- Compare `textContent` before updating live regions. Assigning identical text replaces the child node and can repeat announcements. https://developer.mozilla.org/en-US/docs/Web/API/Node/textContent

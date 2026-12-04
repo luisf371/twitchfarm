@@ -18,6 +18,8 @@
   - The status tag in the header only reports saves and refreshes. The banner alone carries the reminder to reload the miner.
 - **Campaign search**: The search now also matches reward names.
 - **Tracker**: The current drop panel updates live on its own, so the Refresh Tracker button is gone.
+  - Game titles in Current progress and Claimed drops open their Twitch categories.
+  - Expand Remaining drops to see what you still need to earn in the current campaign.
 - **Multi-instance updates**: Menu entry 6 pulls the latest code before it rebuilds, so a rebuild no longer reuses the commit already on the server. If the pull fails, nothing is rebuilt.
 
 ### Fixed
@@ -30,6 +32,7 @@
 - **Mine all**: The miner honors your saved choice and defaults to on when no choice is saved.
   - After updating, check **Mine all** in Settings. A previously saved off setting now takes effect.
 - **Miner controls**: Reload miner and Full restart report success after the miner applies settings. A miner waiting for Twitch login can now stop cleanly.
+  - The pending banner updates only when its message changes, avoiding repeated announcements.
 - **Campaign refresh**: A failed Twitch refresh keeps the previous campaign list and game order, and one unavailable campaign no longer stops the miner from processing the rest.
 - **Settings across tabs**: Saving an unrelated setting no longer restores an older game list, and conflicting edits show a message.
 - **Instance removal**: A failed Docker stop leaves the instance's saved data in place.

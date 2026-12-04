@@ -175,6 +175,8 @@ const elements = {
   currentEta: document.getElementById("currentEta"),
   currentDropName: document.getElementById("currentDropName"),
   currentDropContext: document.getElementById("currentDropContext"),
+  currentCampaign: document.getElementById("currentCampaign"),
+  currentCampaignDrops: document.getElementById("currentCampaignDrops"),
   currentProgressText: document.getElementById("currentProgressText"),
   currentProgressPercent: document.getElementById("currentProgressPercent"),
   currentProgressBar: document.getElementById("currentProgressBar"),
@@ -313,9 +315,11 @@ function renderMinerStatus() {
   const waiting = status.action_pending && (status.state === "waiting_login"
     ? "The miner is waiting for Twitch login."
     : `${minerActionLabel(status.action_pending)} is pending.`);
-  const notice = waiting || pendingApplyStatusMessage(status);
+  const notice = waiting || pendingApplyStatusMessage(status) || "";
   elements.applyBanner.hidden = !notice;
-  elements.applyBannerText.textContent = notice || "";
+  if (elements.applyBannerText.textContent !== notice) {
+    elements.applyBannerText.textContent = notice;
+  }
   setMinerControlsDisabled(state.minerActionInFlight || Boolean(state.minerWaitId));
   elements.minerControlMeta.hidden = !state.minerNote;
   elements.minerControlMeta.textContent = state.minerNote;
@@ -993,16 +997,10 @@ function rewardsForDrop(drop) {
   return [{ id: drop.id, name: drop.name || "Reward item" }];
 }
 
-function currentItemPositionText(current) {
-  const dropId = current?.drop?.id;
-  if (!dropId) return null;
-
-  const campaign = state.campaigns.find((entry) =>
-    entry.id === current?.campaign?.id ||
-    (entry.drops || []).some((drop) => drop.id === dropId)
-  );
+function currentItemPositionText(current, campaign) {
+  const dropId = current.drop?.id;
   const drops = campaign?.drops || [];
-  if (drops.length === 0) return null;
+  if (!dropId || drops.length === 0) return null;
 
   const total = drops.reduce((sum, drop) => sum + rewardsForDrop(drop).length, 0);
   let offset = 0;
@@ -2441,21 +2439,44 @@ function createChannelLink(channel, label) {
   return link;
 }
 
-function setCurrentDropContext(current) {
+function createGameLink(name) {
+  if (!name) return null;
+  const link = document.createElement("a");
+  link.className = "game-title-link";
+  link.href = `https://www.twitch.tv/directory/game/${encodeURIComponent(name)}`;
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.textContent = name;
+  return link;
+}
+
+function setCurrentDropContext(current, campaign) {
   const el = elements.currentDropContext;
-  el.textContent = "";
   const channel = current.channel;
   const channelName = channel?.name || channel?.login || "No channel";
-  const textParts = [
-    currentItemPositionText(current),
-    current.game?.name || "Unknown application",
-    current.campaign?.name || "Unknown campaign",
-  ].filter(Boolean);
-  for (const part of textParts) {
-    el.appendChild(document.createTextNode(`${part} · `));
-  }
-  const link = createChannelLink(channel, channelName);
-  el.appendChild(link || document.createTextNode(channelName));
+  const position = currentItemPositionText(current, campaign);
+  const gameName = current.game?.name;
+  const campaignName = current.campaign?.name || "Unknown campaign";
+  const key = JSON.stringify([position, gameName, campaignName, channelName, channelUrl(channel)]);
+  if (el.dataset.context === key) return;
+  el.dataset.context = key;
+  el.replaceChildren(
+    position ? `${position} · ` : "",
+    createGameLink(gameName) || "Unknown application",
+    ` · ${campaignName} · `,
+    createChannelLink(channel, channelName) || channelName,
+  );
+}
+
+function renderCurrentCampaign(campaign) {
+  const { claimedDropIds } = index;
+  const remaining = (campaign?.drops || [])
+    .filter((drop) => !isDropMined(drop, claimedDropIds))
+    .flatMap((drop) => rewardsForDrop(drop).map((reward) => createRewardPill(drop, reward, claimedDropIds)));
+  const empty = campaign ? "No unclaimed drops." : "Use Refresh from Twitch in Campaigns to load these drops.";
+  elements.currentCampaignDrops.replaceChildren(
+    ...(remaining.length ? remaining : [createMetaSpan(empty, "refresh-meta")]),
+  );
 }
 
 function rewardText(entry) {
@@ -2586,8 +2607,10 @@ function renderCurrentDrop() {
   renderBlockCurrentButton();
 
   elements.currentEta.textContent = "";
+  elements.currentCampaign.hidden = !current || kind === "claimed";
   if (!current) {
     elements.currentDropName.textContent = "No active drop";
+    delete elements.currentDropContext.dataset.context;
     elements.currentDropContext.textContent = "Waiting for miner progress.";
     elements.currentProgressText.textContent = "0 / 0 min";
     elements.currentProgressPercent.textContent = "0%";
@@ -2599,7 +2622,12 @@ function renderCurrentDrop() {
   const requiredMinutes = current.progress?.required_minutes || 0;
   const percent = Math.round((current.progress?.percent || 0) * 100);
   elements.currentDropName.textContent = rewardText(current) || current.drop?.name || "Active drop";
-  setCurrentDropContext(current);
+  const campaignId = current.campaign?.id;
+  const dropId = current.drop?.id;
+  const campaign = state.campaigns.find((entry) => campaignId && entry.id === campaignId)
+    || state.campaigns.find((entry) => dropId && (entry.drops || []).some((drop) => drop.id === dropId));
+  setCurrentDropContext(current, campaign);
+  if (!elements.currentCampaign.hidden) renderCurrentCampaign(campaign);
   elements.currentProgressText.textContent = `${currentMinutes} / ${requiredMinutes} min`;
   elements.currentProgressPercent.textContent = `${percent}%`;
   elements.currentProgressBar.style.width = `${Math.max(0, Math.min(percent, 100))}%`;
@@ -2636,7 +2664,10 @@ function createClaimRow(claim, at) {
   reward.textContent = rewardText(claim);
   const sub = document.createElement("span");
   sub.className = "claim-sub";
-  sub.textContent = [claim.game?.name, claim.campaign?.name].filter(Boolean).join(" · ");
+  const gameLink = createGameLink(claim.game?.name);
+  const campaignName = claim.campaign?.name;
+  if (gameLink) sub.append(gameLink);
+  if (campaignName) sub.append(gameLink ? ` · ${campaignName}` : campaignName);
   main.append(reward, sub);
 
   const side = document.createElement("div");

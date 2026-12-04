@@ -126,6 +126,8 @@ code {
 .campaign-toggle:focus-visible,
 .toast-close:focus-visible,
 .tag:focus-visible,
+.game-title-link:focus-visible,
+.current-campaign > summary:focus-visible,
 .link-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -391,8 +393,14 @@ code {
 
 .subtle-link:hover,
 .link-button:hover,
+.game-title-link:hover,
 .channel-link:hover {
   text-decoration: underline;
+}
+
+.game-title-link {
+  color: inherit;
+  text-decoration: none;
 }
 
 .link-button {
@@ -832,6 +840,21 @@ select:focus {
   height: 100%;
   border-radius: 4px;
   background: var(--accent);
+}
+
+.current-campaign {
+  margin-top: 8px;
+}
+
+.current-campaign > summary {
+  width: fit-content;
+  margin-left: auto;
+  padding: 4px 0 4px 6px;
+  cursor: pointer;
+}
+
+.current-campaign > .campaign-rewards {
+  margin-top: 8px;
 }
 
 .tracker-note {
