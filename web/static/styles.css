@@ -805,6 +805,11 @@ select:focus {
   overflow-wrap: anywhere;
 }
 
+.block-current {
+  margin-top: 10px;
+  border-color: rgba(239, 116, 108, 0.45);
+}
+
 .stat-value {
   font-size: 22px;
   font-weight: 600;

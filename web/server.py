@@ -619,11 +619,10 @@ async def handle_miner_status(_request: web.Request) -> web.Response:
     pending = pending_control(status)
     saved = public_settings(load_settings(), load_miner_overrides())
     applied = status.get("settings_fingerprint")
-    if applied is None:
-        applied = settings_fingerprint(public_settings(default_settings, default_miner_overrides))
     return web.json_response({
         "state": status.get("state"),
-        "reload_required": settings_fingerprint(saved) != applied,
+        # No fingerprint yet: the miner is still starting and will load the saved settings.
+        "reload_required": applied is not None and settings_fingerprint(saved) != applied,
         "pending_id": pending.get("id"),
         "action_pending": pending.get("action"),
         "applied_id": status.get("applied_id"),

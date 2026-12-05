@@ -57,6 +57,12 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         json_save(self.paths["MINER_OVERRIDES_PATH"], {"mine_all": False})
         self.assertIs(self.miner().settings.mine_all, False)
 
+    async def test_starting_miner_does_not_require_reload(self):
+        json_save(self.paths["MINER_OVERRIDES_PATH"], {"mine_all": False})
+        self.assertFalse((await self.status())["reload_required"])
+        self.miner()._report_status("starting")
+        self.assertFalse((await self.status())["reload_required"])
+
     async def test_disjoint_saves_and_same_field_conflict(self):
         code, _ = await self.post(server.handle_settings_post, {
             "priority": ["Game"], "base": {"priority": [], "exclude": []},

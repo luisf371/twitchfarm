@@ -18,8 +18,8 @@
         <button class="tab-button" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
       <div class="topbar-status">
+        <span class="tag status-tag" id="saveStatus" data-tone="idle" role="status" aria-live="polite">Ready</span>
         <a class="tag account-tag" id="accountTag" data-state="checking" href="https://www.twitch.tv/login" target="_blank" rel="noreferrer"><span id="accountText">Checking login...</span></a>
-        <span class="tag status-tag" id="saveStatus" data-tone="idle" role="status" aria-live="polite">Idle</span>
       </div>
       <div class="apply-banner" id="applyBanner" role="status" hidden>
         <p id="applyBannerText">Saved changes are waiting for the miner.</p>
@@ -72,7 +72,6 @@
                   <span class="refresh-meta" id="trackerUpdated">Last update: never</span>
                 </div>
                 <div class="actions">
-                  <button class="button ghost" id="blockCurrentBtn" type="button" hidden>Block game</button>
                   <a class="subtle-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">Twitch inventory</a>
                 </div>
               </div>
@@ -84,6 +83,7 @@
                     <span class="stat-label">Current item</span>
                     <h3 id="currentDropName">No active drop</h3>
                     <p id="currentDropContext">Waiting for miner progress.</p>
+                    <button class="button small danger block-current" id="blockCurrentBtn" type="button" hidden>Block game</button>
                   </div>
                 </div>
                 <div class="progress-block">

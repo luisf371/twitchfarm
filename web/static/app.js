@@ -307,7 +307,7 @@ function pendingApplyStatusMessage(status = state.minerStatus) {
 
 // The tag reports saves and refreshes. A pending reload is the banner's job.
 function setPendingApplyStatus(restingMessage) {
-  setStatus(restingMessage, restingMessage === "Idle" ? "idle" : "ok");
+  setStatus(restingMessage, restingMessage === "Ready" ? "idle" : "ok");
 }
 
 function renderMinerStatus() {
@@ -3124,7 +3124,7 @@ async function refreshAll() {
   if (failed) {
     setStatus(`${failed[0]} load failed: ${failed[1].reason.message}`, "error");
   } else {
-    setPendingApplyStatus("Idle");
+    setPendingApplyStatus("Ready");
   }
 }
 
@@ -3258,6 +3258,9 @@ function tick() {
   // Stats, badges and the idle hint also change with the clock: a campaign
   // ends or a claim leaves the 24h window without any data arriving.
   renderDashboardPanels();
+  // The miner applies settings on its own, e.g. after a startup. A wait
+  // already polls; a failed check keeps the last banner until the next tick.
+  if (!state.minerWaitId && !document.hidden) loadMinerStatus().catch(() => {});
 }
 
 state.hideStale = loadHideStale();
